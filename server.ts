@@ -25,6 +25,7 @@ interface ExamConfig {
   judulUjian: string;
   lokasiCabang: string;
   isExamOpen: boolean;
+  updatedAt?: string;
 }
 
 interface ServerConfig {
@@ -33,6 +34,7 @@ interface ServerConfig {
   spreadsheetUrl: string;
   gformUrl?: string;
   gformSchema?: GFormSchema;
+  gformUpdatedAt?: string;
   googleAuthToken?: string;
   examConfig?: ExamConfig;
 }
@@ -42,6 +44,7 @@ const DEFAULT_SPREADSHEET_URL = 'https://docs.google.com/spreadsheets/d/1Z149wSM
 const DEFAULT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxCL2fOksVU5DxGe_Y9ieT5yLC0B3cFEawpTWPhpRAZtIAjU-iu0F0bdkX1jWSjO3HmMw/exec';
 const DEFAULT_GFORM_VIEW_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSfzDkuspFeo7AeQmTmrQbhk3Mpd6mP0Wtg3m119qL8z72QT9A/viewform';
 const DATA_PESERTA_SHEET_NAME = 'Data_Peserta';
+const CONFIG_SHEET_NAME = 'Pengaturan_Aplikasi';
 const PINTAR_BACKUP_FILE = path.resolve('/tmp', 'projap_cif_pintar_credentials_backup.json');
 
 const DEFAULT_EXAM_CONFIG: ExamConfig = {
@@ -65,6 +68,7 @@ function readServerConfig(): ServerConfig {
         spreadsheetUrl: DEFAULT_SPREADSHEET_URL,
         gformUrl: typeof parsed.gformUrl === 'string' && parsed.gformUrl.trim().startsWith('http') ? parsed.gformUrl.trim() : DEFAULT_GFORM_VIEW_URL,
         gformSchema: parsed.gformSchema && typeof parsed.gformSchema === 'object' ? parsed.gformSchema : undefined,
+        gformUpdatedAt: typeof parsed.gformUpdatedAt === 'string' ? parsed.gformUpdatedAt : undefined,
         googleAuthToken: parsed.googleAuthToken || undefined,
         examConfig: parsed.examConfig ? { ...DEFAULT_EXAM_CONFIG, ...parsed.examConfig } : DEFAULT_EXAM_CONFIG,
       };
@@ -179,7 +183,356 @@ async function appendViaGoogleSheetsApi(spreadsheetId: string, token: string, ro
       values: [rowValues],
     }),
   });
+  if (res.status === 401 && token === serverConfig.googleAuthToken) {
+    saveServerConfig({ googleAuthToken: undefined });
+  }
   return res.ok;
+}
+
+// =========================================================================
+// Cross-Device Config Sync Helpers via Sheet Pengaturan_Aplikasi
+// =========================================================================
+let cachedScriptCaps: {
+  checkedAt: number;
+  supportsConfig: boolean;
+  scriptVersion?: string;
+  config?: Record<string, any>;
+} | null = null;
+
+async function checkAppsScriptCapabilitiesServer(force: boolean = false): Promise<{
+  supportsConfig: boolean;
+  scriptVersion?: string;
+  config?: Record<string, any>;
+}> {
+  if (!force && cachedScriptCaps && Date.now() - cachedScriptCaps.checkedAt < 25000) {
+    return cachedScriptCaps;
+  }
+  try {
+    const url = `${DEFAULT_APPS_SCRIPT_URL}?action=get_config&spreadsheetId=${encodeURIComponent(DEFAULT_SPREADSHEET_ID)}&_t=${Date.now()}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const json: any = await res.json().catch(() => null);
+      if (json && json.status === 'ok') {
+        cachedScriptCaps = {
+          checkedAt: Date.now(),
+          supportsConfig: Boolean(json.supportsConfig),
+          scriptVersion: json.scriptVersion,
+          config: json.config,
+        };
+        return cachedScriptCaps;
+      }
+    }
+  } catch {
+    // Ignore network timeout
+  }
+  return { supportsConfig: false };
+}
+
+function parseCloudConfigRawMap(rawMap: Record<string, any>): {
+  examConfig?: ExamConfig;
+  gformConfig?: { gformUrl: string; gformSchema?: GFormSchema; updatedAt?: string };
+} {
+  const out: {
+    examConfig?: ExamConfig;
+    gformConfig?: { gformUrl: string; gformSchema?: GFormSchema; updatedAt?: string };
+  } = {};
+  const getVal = (entry: any) => (entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry);
+
+  const rawExam = getVal(rawMap.examConfig);
+  if (rawExam) {
+    try {
+      const parsed = typeof rawExam === 'string' ? JSON.parse(rawExam) : rawExam;
+      if (parsed && typeof parsed === 'object') {
+        out.examConfig = {
+          ...DEFAULT_EXAM_CONFIG,
+          ...parsed,
+          updatedAt: parsed.updatedAt || rawMap.examConfig?.updatedAt,
+        };
+      }
+    } catch {}
+  }
+
+  const rawGForm = getVal(rawMap.gformConfig);
+  if (rawGForm) {
+    try {
+      const parsed = typeof rawGForm === 'string' ? JSON.parse(rawGForm) : rawGForm;
+      if (parsed && typeof parsed === 'object' && typeof parsed.gformUrl === 'string') {
+        out.gformConfig = {
+          ...parsed,
+          updatedAt: parsed.updatedAt || rawMap.gformConfig?.updatedAt,
+        };
+      }
+    } catch {}
+  }
+
+  return out;
+}
+
+async function fetchCloudConfigFromSpreadsheet(): Promise<{
+  examConfig?: ExamConfig;
+  gformConfig?: { gformUrl: string; gformSchema?: GFormSchema; updatedAt?: string };
+} | null> {
+  // 1. Try public GViz on Pengaturan_Aplikasi
+  try {
+    const gvizUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(DEFAULT_SPREADSHEET_ID)}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(CONFIG_SHEET_NAME)}&_t=${Date.now()}`;
+    const res = await fetch(gvizUrl, { signal: AbortSignal.timeout(8000) });
+    if (res.ok) {
+      const text = await res.text();
+      const match = text.match(/google\.visualization\.Query\.setResponse\((.*)\);/s);
+      if (match) {
+        const parsed = JSON.parse(match[1]);
+        if (parsed.status !== 'error' && parsed.table) {
+          const table = parsed.table;
+          const rows = Array.isArray(table.rows) ? table.rows : [];
+          const colLabels = (table.cols || []).map((c: any) =>
+            String(c?.label || '').toUpperCase().trim().replace(/\s+/g, '_')
+          );
+          const getCell = (cell: any): string => {
+            if (!cell) return '';
+            if (typeof cell.v === 'string') return cell.v.trim();
+            if (cell.v !== null && cell.v !== undefined) return String(cell.v).trim();
+            if (typeof cell.f === 'string') return cell.f.trim();
+            return '';
+          };
+          let startIdx = 0;
+          let keyIdx = colLabels.indexOf('CONFIG_KEY');
+          let valIdx = colLabels.indexOf('CONFIG_VALUE');
+          let updIdx = colLabels.indexOf('UPDATED_AT');
+          if ((keyIdx === -1 || valIdx === -1) && rows.length > 0) {
+            const r0 = (rows[0]?.c || []).map(getCell).map((s: string) => s.toUpperCase().trim().replace(/\s+/g, '_'));
+            if (r0.indexOf('CONFIG_KEY') !== -1 && r0.indexOf('CONFIG_VALUE') !== -1) {
+              keyIdx = r0.indexOf('CONFIG_KEY');
+              valIdx = r0.indexOf('CONFIG_VALUE');
+              updIdx = r0.indexOf('UPDATED_AT');
+              startIdx = 1;
+            }
+          }
+          if (keyIdx !== -1 && valIdx !== -1) {
+            const rawMap: Record<string, { value: string; updatedAt?: string }> = {};
+            for (let i = startIdx; i < rows.length; i++) {
+              const c = rows[i]?.c || [];
+              const k = getCell(c[keyIdx]);
+              const v = getCell(c[valIdx]);
+              const u = updIdx !== -1 ? getCell(c[updIdx]) : undefined;
+              if (k && k.toUpperCase() !== 'CONFIG_KEY') {
+                rawMap[k] = { value: v, updatedAt: u };
+              }
+            }
+            if (Object.keys(rawMap).length > 0) {
+              return parseCloudConfigRawMap(rawMap);
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall through
+  }
+
+  // 2. Fallback: Apps Script ?action=get_config
+  const caps = await checkAppsScriptCapabilitiesServer(false);
+  if (caps.supportsConfig && caps.config && Object.keys(caps.config).length > 0) {
+    return parseCloudConfigRawMap(caps.config);
+  }
+
+  // 3. Fallback: Google Sheets API v4 if token exists
+  if (serverConfig.googleAuthToken) {
+    try {
+      const apiRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(DEFAULT_SPREADSHEET_ID)}/values/${encodeURIComponent(CONFIG_SHEET_NAME)}!A1:C50`,
+        {
+          headers: { Authorization: `Bearer ${serverConfig.googleAuthToken}` },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (apiRes.status === 401) {
+        saveServerConfig({ googleAuthToken: undefined });
+      } else if (apiRes.ok) {
+        const json: any = await apiRes.json();
+        const rows: any[][] = json?.values || [];
+        if (rows.length >= 2) {
+          const hdr = rows[0].map((h: any) => String(h || '').toUpperCase().trim().replace(/\s+/g, '_'));
+          if (hdr[0] === 'CONFIG_KEY' && hdr[1] === 'CONFIG_VALUE') {
+            const rawMap: Record<string, { value: string; updatedAt?: string }> = {};
+            for (let i = 1; i < rows.length; i++) {
+              const k = String(rows[i]?.[0] || '').trim();
+              const v = String(rows[i]?.[1] || '');
+              const u = rows[i]?.[2] ? String(rows[i][2]).trim() : undefined;
+              if (k) rawMap[k] = { value: v, updatedAt: u };
+            }
+            if (Object.keys(rawMap).length > 0) {
+              return parseCloudConfigRawMap(rawMap);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+async function writeConfigItemsToSpreadsheetServer(
+  items: Array<{ key: string; value: string; updatedAt?: string }>,
+  passedToken?: string
+): Promise<{
+  syncedToSpreadsheet: boolean;
+  method: 'apps_script' | 'oauth' | 'none';
+  needsAppsScriptUpdate: boolean;
+}> {
+  const caps = await checkAppsScriptCapabilitiesServer(false);
+  if (caps.supportsConfig) {
+    try {
+      const res = await fetch(DEFAULT_APPS_SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'save_config',
+          spreadsheetId: DEFAULT_SPREADSHEET_ID,
+          items,
+        }),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const json: any = await res.json().catch(() => null);
+        if (json && json.status === 'success') {
+          cachedScriptCaps = { ...(cachedScriptCaps || { checkedAt: Date.now(), supportsConfig: true }), checkedAt: Date.now() };
+          return { syncedToSpreadsheet: true, method: 'apps_script', needsAppsScriptUpdate: false };
+        }
+      }
+    } catch (err) {
+      console.warn('[Server] Apps Script save_config failed:', err);
+    }
+  }
+
+  const authToken = passedToken || serverConfig.googleAuthToken;
+  if (authToken) {
+    try {
+      const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(DEFAULT_SPREADSHEET_ID)}`;
+      const metaRes = await fetch(base, {
+        headers: { Authorization: `Bearer ${authToken}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (metaRes.status === 401) {
+        if (!passedToken || passedToken === serverConfig.googleAuthToken) {
+          saveServerConfig({ googleAuthToken: undefined });
+        }
+      } else if (metaRes.ok) {
+        const meta: any = await metaRes.json();
+        const exists = (meta.sheets || []).some((s: any) => s.properties?.title === CONFIG_SHEET_NAME);
+        if (!exists) {
+          await fetch(`${base}:batchUpdate`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              requests: [{ addSheet: { properties: { title: CONFIG_SHEET_NAME } } }],
+            }),
+          });
+        }
+
+        let existingRows: any[][] = [];
+        const readRes = await fetch(`${base}/values/${encodeURIComponent(CONFIG_SHEET_NAME)}!A1:C100`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (readRes.ok) {
+          const readJson: any = await readRes.json();
+          existingRows = readJson?.values || [];
+        }
+
+        const hasHeader =
+          existingRows.length >= 1 &&
+          String(existingRows[0]?.[0] || '').trim().toUpperCase() === 'CONFIG_KEY' &&
+          String(existingRows[0]?.[1] || '').trim().toUpperCase() === 'CONFIG_VALUE';
+
+        if (!hasHeader) {
+          await fetch(`${base}/values/${encodeURIComponent(CONFIG_SHEET_NAME)}!A1:C1?valueInputOption=USER_ENTERED`, {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              range: `${CONFIG_SHEET_NAME}!A1:C1`,
+              majorDimension: 'ROWS',
+              values: [['CONFIG_KEY', 'CONFIG_VALUE', 'UPDATED_AT']],
+            }),
+          });
+          existingRows = [['CONFIG_KEY', 'CONFIG_VALUE', 'UPDATED_AT']];
+        }
+
+        const updateData: Array<{ range: string; values: any[][] }> = [];
+        const appendRows: any[][] = [];
+
+        for (const item of items) {
+          const ts = item.updatedAt || new Date().toISOString();
+          let foundRow = -1;
+          for (let r = 1; r < existingRows.length; r++) {
+            if (String(existingRows[r]?.[0] || '').trim() === item.key) {
+              foundRow = r + 1;
+              break;
+            }
+          }
+          if (foundRow > 1) {
+            updateData.push({ range: `${CONFIG_SHEET_NAME}!B${foundRow}:C${foundRow}`, values: [[item.value, ts]] });
+          } else {
+            appendRows.push([item.key, item.value, ts]);
+          }
+        }
+
+        if (updateData.length > 0) {
+          await fetch(`${base}/values:batchUpdate`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: updateData }),
+          });
+        }
+        if (appendRows.length > 0) {
+          await fetch(`${base}/values/${encodeURIComponent(CONFIG_SHEET_NAME)}!A:C:append?valueInputOption=USER_ENTERED`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              range: `${CONFIG_SHEET_NAME}!A1`,
+              majorDimension: 'ROWS',
+              values: appendRows,
+            }),
+          });
+        }
+
+        return { syncedToSpreadsheet: true, method: 'oauth', needsAppsScriptUpdate: false };
+      }
+    } catch (err) {
+      console.warn('[Server] OAuth writeConfig failed:', err);
+    }
+  }
+
+  return {
+    syncedToSpreadsheet: false,
+    method: 'none',
+    needsAppsScriptUpdate: !caps.supportsConfig,
+  };
+}
+
+function isCloudNewer(cloudUpdatedAt?: string, localUpdatedAt?: string): boolean {
+  if (!cloudUpdatedAt) return !localUpdatedAt;
+  if (!localUpdatedAt) return true;
+  const tc = Date.parse(cloudUpdatedAt);
+  const tl = Date.parse(localUpdatedAt);
+  if (!isNaN(tc) && !isNaN(tl)) return tc >= tl;
+  return true;
 }
 
 // Helper: Read backup results from server disk
@@ -268,17 +621,50 @@ app.get('/api/sheets/config', (_req: Request, res: Response) => {
   });
 });
 
-// API: Get Server Exam Config (Live duration & KKM for participants)
-app.get('/api/exam/config', (_req: Request, res: Response) => {
-  res.json({
+// API: Check Apps Script Capabilities (supportsConfig v2.0)
+app.get('/api/sheets/capabilities', async (req: Request, res: Response) => {
+  const force = req.query.force === '1' || req.query.force === 'true';
+  const caps = await checkAppsScriptCapabilitiesServer(force);
+  return res.json({
     success: true,
-    config: serverConfig.examConfig || DEFAULT_EXAM_CONFIG,
+    supportsConfig: caps.supportsConfig,
+    scriptVersion: caps.scriptVersion,
+    config: caps.config,
   });
 });
 
-// API: Save Server Exam Config (Applies live across all participant devices in this app only)
-app.post('/api/exam/config', (req: Request, res: Response) => {
-  const { config } = req.body;
+// API: Save generic config items directly to Pengaturan_Aplikasi sheet
+app.post('/api/sheets/save-config', async (req: Request, res: Response) => {
+  const { items, token } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ success: false, syncedToSpreadsheet: false, message: 'Items konfigurasi kosong.' });
+  }
+  const result = await writeConfigItemsToSpreadsheetServer(items, token);
+  return res.json({
+    success: true,
+    ...result,
+  });
+});
+
+// API: Get Server Exam Config (Live duration & KKM for participants, synced with Spreadsheet)
+app.get('/api/exam/config', async (_req: Request, res: Response) => {
+  const cloud = await fetchCloudConfigFromSpreadsheet().catch(() => null);
+  const localExam = serverConfig.examConfig || DEFAULT_EXAM_CONFIG;
+  if (cloud?.examConfig && isCloudNewer(cloud.examConfig.updatedAt, localExam.updatedAt)) {
+    const merged = { ...DEFAULT_EXAM_CONFIG, ...cloud.examConfig };
+    saveServerConfig({ examConfig: merged });
+    return res.json({ success: true, config: merged, source: 'spreadsheet' });
+  }
+  return res.json({
+    success: true,
+    config: localExam,
+    source: 'server',
+  });
+});
+
+// API: Save Server Exam Config (Writes to Pengaturan_Aplikasi sheet + server disk for all devices)
+app.post('/api/exam/config', async (req: Request, res: Response) => {
+  const { config, token } = req.body || {};
   if (!config || typeof config !== 'object') {
     return res.status(400).json({ success: false, message: 'Data konfigurasi tidak valid.' });
   }
@@ -293,13 +679,24 @@ app.post('/api/exam/config', (req: Request, res: Response) => {
     judulUjian: typeof config.judulUjian === 'string' && config.judulUjian.trim() ? config.judulUjian.trim() : 'Training Projap CIF H7',
     lokasiCabang: typeof config.lokasiCabang === 'string' && config.lokasiCabang.trim() ? config.lokasiCabang.trim() : 'Indomaret Cabang Surabaya',
     isExamOpen: config.isExamOpen !== undefined ? Boolean(config.isExamOpen) : true,
+    updatedAt: typeof config.updatedAt === 'string' && config.updatedAt ? config.updatedAt : new Date().toISOString(),
   };
 
   saveServerConfig({ examConfig: updatedConfig });
 
+  const cloudWrite = await writeConfigItemsToSpreadsheetServer(
+    [{ key: 'examConfig', value: JSON.stringify(updatedConfig), updatedAt: updatedConfig.updatedAt }],
+    token
+  );
+
   return res.json({
     success: true,
-    message: 'Pengaturan ujian (Durasi, KKM, Status) berhasil disimpan di server dan diterapkan ke seluruh peserta!',
+    syncedToSpreadsheet: cloudWrite.syncedToSpreadsheet,
+    needsAppsScriptUpdate: cloudWrite.needsAppsScriptUpdate,
+    method: cloudWrite.method,
+    message: cloudWrite.syncedToSpreadsheet
+      ? 'Pengaturan ujian berhasil disimpan ke Google Spreadsheet (Pengaturan_Aplikasi) & diterapkan ke seluruh perangkat!'
+      : 'Pengaturan ujian disimpan di server lokal. Perbarui Kode Apps Script 1x di Spreadsheet agar langsung sinkron ke HP & komputer lain.',
     config: serverConfig.examConfig,
   });
 });
@@ -320,40 +717,62 @@ app.all('/api/gform/inspect', async (req: Request, res: Response) => {
   return res.json({ success: true, schema });
 });
 
-// API: Get Server GForm Config
-app.get('/api/gform/config', (req: Request, res: Response) => {
+// API: Get Server GForm Config (Synced with Spreadsheet)
+app.get('/api/gform/config', async (_req: Request, res: Response) => {
+  const cloud = await fetchCloudConfigFromSpreadsheet().catch(() => null);
+  if (cloud?.gformConfig && isCloudNewer(cloud.gformConfig.updatedAt, serverConfig.gformUpdatedAt)) {
+    saveServerConfig({
+      gformUrl: cloud.gformConfig.gformUrl,
+      ...(cloud.gformConfig.gformSchema ? { gformSchema: cloud.gformConfig.gformSchema } : {}),
+      ...(cloud.gformConfig.updatedAt ? { gformUpdatedAt: cloud.gformConfig.updatedAt } : {}),
+    });
+  }
   const activeUrl = serverConfig.gformUrl || DEFAULT_GFORM_VIEW_URL;
   const activeSchema = serverConfig.gformSchema || getKnownGFormSchema(activeUrl);
   res.json({
     success: true,
     gformUrl: activeUrl,
     gformSchema: activeSchema || undefined,
+    updatedAt: serverConfig.gformUpdatedAt || activeSchema?.updatedAt,
   });
 });
 
-// API: Save Server GForm Config (Isolated to this app)
+// API: Save Server GForm Config (Writes to Pengaturan_Aplikasi sheet + server disk)
 app.post('/api/gform/config', async (req: Request, res: Response) => {
-  const { gformUrl, gformSchema } = req.body;
+  const { gformUrl, gformSchema, updatedAt: bodyUpdatedAt, token } = req.body || {};
   if (!gformUrl || typeof gformUrl !== 'string' || !gformUrl.trim().startsWith('http')) {
     return res.status(400).json({ success: false, message: 'URL Google Form tidak valid.' });
   }
 
   const cleanUrl = gformUrl.trim();
+  const updatedAt = typeof bodyUpdatedAt === 'string' && bodyUpdatedAt ? bodyUpdatedAt : new Date().toISOString();
   const resolvedSchema =
     (gformSchema && typeof gformSchema === 'object' && gformSchema.questions)
-      ? gformSchema
+      ? { ...gformSchema, updatedAt }
       : await inspectGFormUrlOnServer(cleanUrl);
 
   saveServerConfig({
     gformUrl: cleanUrl,
+    gformUpdatedAt: updatedAt,
     ...(resolvedSchema ? { gformSchema: resolvedSchema } : {}),
   });
 
+  const cloudWrite = await writeConfigItemsToSpreadsheetServer(
+    [{ key: 'gformConfig', value: JSON.stringify({ gformUrl: cleanUrl, gformSchema: resolvedSchema, updatedAt }), updatedAt }],
+    token
+  );
+
   return res.json({
     success: true,
-    message: 'Link Google Form berhasil disimpan di server dan diterapkan ke seluruh peserta!',
+    syncedToSpreadsheet: cloudWrite.syncedToSpreadsheet,
+    needsAppsScriptUpdate: cloudWrite.needsAppsScriptUpdate,
+    method: cloudWrite.method,
+    message: cloudWrite.syncedToSpreadsheet
+      ? 'Link Google Form berhasil disimpan ke Google Spreadsheet & diterapkan ke seluruh peserta!'
+      : 'Link Google Form berhasil disimpan di server lokal. Perbarui Kode Apps Script 1x agar sinkron lintas perangkat.',
     gformUrl: serverConfig.gformUrl,
     gformSchema: serverConfig.gformSchema,
+    updatedAt,
   });
 });
 

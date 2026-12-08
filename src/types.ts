@@ -75,6 +75,7 @@ export interface ExamConfig {
   judulUjian: string;
   lokasiCabang: string;
   isExamOpen: boolean;
+  updatedAt?: string;
 }
 
 export interface SheetSyncStatus {
@@ -89,6 +90,7 @@ export interface GFormSchema {
   formId?: string;
   formUrl: string;
   title?: string;
+  updatedAt?: string;
   fields: {
     namaLengkap?: string;
     nik?: string;

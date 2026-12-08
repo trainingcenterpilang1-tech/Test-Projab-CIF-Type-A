@@ -115,20 +115,20 @@ export const ParticipantManagement: React.FC<ParticipantManagementProps> = ({
     saveCachedParticipants(updatedList);
     saveCachedDataLogin(updatedList);
 
-    // Sync to Google Sheet if connected
+    // Sync to Google Sheet via Apps Script v2.0 or OAuth
+    await addParticipantToSheet(newP);
     if (syncStatus.isConnected) {
       await addLoginAccountToSheet({
         nik: cleanNik,
         nama: cleanNama,
         password: cleanPass,
       });
-      await addParticipantToSheet(newP);
     }
 
     setIsSaving(false);
     setNewNik('');
     setNewNama('');
-    setNewPassword('123');
+    setNewPassword(todayPasswordInfo.primary);
     setIsAddModalOpen(false);
   };
 

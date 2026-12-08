@@ -1,5 +1,11 @@
 import { ExamResult, GFormSchema } from '../types';
-import { triggerAppSync } from './sheetsService';
+import {
+  triggerAppSync,
+  fetchCloudAppConfigMap,
+  writeCloudAppConfigItems,
+  pickFresherConfig,
+} from './sheetsService';
+import { getAccessToken } from './firebase';
 import {
   extractGFormId,
   getKnownGFormSchema,
@@ -234,21 +240,46 @@ export async function fetchServerGFormConfig(): Promise<{
   let fetchedUrl: string | null = null;
   let fetchedSchema: GFormSchema | null = null;
 
-  // Query this app's isolated server API /api/gform/config
-  try {
-    const res = await fetch('/api/gform/config', { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.success && typeof data.gformUrl === 'string' && isValidGFormUrl(data.gformUrl)) {
-        fetchedUrl = normalizeGFormViewUrl(data.gformUrl);
-        saveCachedGFormUrl(fetchedUrl);
+  // Query BOTH Google Spreadsheet Pengaturan_Aplikasi and local server API, picking the freshest
+  const [cloudBundle, serverData] = await Promise.all([
+    fetchCloudAppConfigMap().catch(() => null),
+    (async () => {
+      try {
+        const res = await fetch('/api/gform/config', { cache: 'no-store' });
+        if (res.ok) {
+          return await res.json();
+        }
+      } catch {
+        // Ignore static hosting 404
       }
-      if (data?.gformSchema && typeof data.gformSchema === 'object') {
-        fetchedSchema = data.gformSchema as GFormSchema;
+      return null;
+    })(),
+  ]);
+
+  const cloudCfg = cloudBundle?.gformConfig
+    ? {
+        gformUrl: cloudBundle.gformConfig.gformUrl,
+        gformSchema: cloudBundle.gformConfig.gformSchema,
+        updatedAt: cloudBundle.gformConfig.updatedAt,
       }
+    : null;
+
+  const localCfg =
+    serverData?.success && typeof serverData.gformUrl === 'string' && isValidGFormUrl(serverData.gformUrl)
+      ? {
+          gformUrl: serverData.gformUrl,
+          gformSchema: serverData.gformSchema,
+          updatedAt: serverData.updatedAt || serverData.gformSchema?.updatedAt,
+        }
+      : null;
+
+  const chosen = pickFresherConfig(cloudCfg, localCfg);
+  if (chosen && typeof chosen.gformUrl === 'string' && isValidGFormUrl(chosen.gformUrl)) {
+    fetchedUrl = normalizeGFormViewUrl(chosen.gformUrl);
+    saveCachedGFormUrl(fetchedUrl);
+    if (chosen.gformSchema && typeof chosen.gformSchema === 'object') {
+      fetchedSchema = chosen.gformSchema as GFormSchema;
     }
-  } catch {
-    // Ignore static hosting 404
   }
 
   if (!fetchedUrl) return null;
@@ -287,6 +318,8 @@ export async function fetchServerGFormUrl(): Promise<string | null> {
 
 export async function saveServerGFormUrl(url: string): Promise<{
   success: boolean;
+  syncedToSpreadsheet?: boolean;
+  needsAppsScriptUpdate?: boolean;
   url: string;
   schema: GFormSchema | null;
   message: string;
@@ -302,29 +335,46 @@ export async function saveServerGFormUrl(url: string): Promise<{
   }
 
   const normalized = normalizeGFormViewUrl(clean);
+  const updatedAt = new Date().toISOString();
   saveCachedGFormUrl(normalized);
 
   // Inspect the target GForm to extract exact field entry IDs, options, and 1..N question entry IDs
   const schema = await inspectGFormUrl(normalized);
   if (schema) {
+    schema.updatedAt = updatedAt;
     saveCachedGFormSchema(schema);
   }
 
   triggerAppSync();
 
-  let savedToServer = false;
+  const token = await getAccessToken();
+  let serverResult: any = null;
   try {
     const res = await fetch('/api/gform/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gformUrl: normalized, gformSchema: schema }),
+      body: JSON.stringify({ gformUrl: normalized, gformSchema: schema, updatedAt, token: token || undefined }),
     });
     if (res.ok) {
-      await res.json().catch(() => null);
-      savedToServer = true;
+      serverResult = await res.json().catch(() => null);
     }
   } catch {
     // Ignore static hosting 404
+  }
+
+  let syncedToSpreadsheet = Boolean(serverResult?.syncedToSpreadsheet);
+  let needsAppsScriptUpdate = Boolean(serverResult?.needsAppsScriptUpdate);
+
+  if (!syncedToSpreadsheet) {
+    const cloudRes = await writeCloudAppConfigItems([
+      {
+        key: 'gformConfig',
+        value: JSON.stringify({ gformUrl: normalized, gformSchema: schema, updatedAt }),
+        updatedAt,
+      },
+    ]);
+    syncedToSpreadsheet = cloudRes.syncedToSpreadsheet;
+    needsAppsScriptUpdate = cloudRes.needsAppsScriptUpdate;
   }
 
   saveCachedGFormUrl(normalized);
@@ -338,16 +388,20 @@ export async function saveServerGFormUrl(url: string): Promise<{
 
   return {
     success: true,
+    syncedToSpreadsheet,
+    needsAppsScriptUpdate,
     url: normalized,
     schema,
-    message: savedToServer
-      ? `Link Google Form baru berhasil disimpan ke Server & langsung diterapkan ke seluruh peserta${schemaInfo}`
-      : `Link Google Form baru berhasil disimpan dan diterapkan${schemaInfo}`,
+    message: syncedToSpreadsheet
+      ? `Link Google Form baru berhasil disimpan ke Google Spreadsheet & langsung diterapkan di semua perangkat${schemaInfo}`
+      : `Link Google Form tersimpan di perangkat/server ini${schemaInfo}. Untuk sinkron ke semua HP & komputer lain, perbarui Kode Apps Script 1x di Spreadsheet atau Hubungkan Akun Google.`,
   };
 }
 
 export async function resetServerGFormUrl(): Promise<{
   success: boolean;
+  syncedToSpreadsheet?: boolean;
+  needsAppsScriptUpdate?: boolean;
   url: string;
   schema: GFormSchema | null;
   message: string;
@@ -355,9 +409,13 @@ export async function resetServerGFormUrl(): Promise<{
   const res = await saveServerGFormUrl(DEFAULT_GFORM_VIEW_URL);
   return {
     success: res.success,
+    syncedToSpreadsheet: res.syncedToSpreadsheet,
+    needsAppsScriptUpdate: res.needsAppsScriptUpdate,
     url: DEFAULT_GFORM_VIEW_URL,
     schema: res.schema,
-    message: 'Link Google Form berhasil dikembalikan ke tautan bawaan sistem untuk seluruh peserta.',
+    message: res.syncedToSpreadsheet
+      ? 'Link Google Form berhasil dikembalikan ke tautan bawaan sistem di Google Spreadsheet untuk seluruh perangkat.'
+      : 'Link Google Form dikembalikan ke tautan bawaan sistem di perangkat/server ini.',
   };
 }
 

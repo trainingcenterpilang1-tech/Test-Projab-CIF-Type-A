@@ -19,7 +19,13 @@ import {
   Phone,
 } from 'lucide-react';
 import { Participant, ExamConfig, ExamResult } from '../types';
-import { getRunningDatePasswords, verifyDailyDatePassword, savePintarCredentialsToSheet } from '../lib/sheetsService';
+import {
+  getRunningDatePasswords,
+  verifyDailyDatePassword,
+  savePintarCredentialsToSheet,
+  getCachedDataLogin,
+  getCachedParticipants,
+} from '../lib/sheetsService';
 
 interface ParticipantLoginProps {
   participants: Participant[];
@@ -30,6 +36,7 @@ interface ParticipantLoginProps {
   existingResults: ExamResult[];
   onViewResult: (result: ExamResult) => void;
   onOpenAdminLogin: () => void;
+  onRefreshParticipants?: () => Promise<void>;
 }
 
 export const ParticipantLogin: React.FC<ParticipantLoginProps> = ({
@@ -40,11 +47,13 @@ export const ParticipantLogin: React.FC<ParticipantLoginProps> = ({
   existingResults,
   onViewResult,
   onOpenAdminLogin,
+  onRefreshParticipants,
 }) => {
   const [nik, setNik] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isCheckingNik, setIsCheckingNik] = useState(false);
   const [authenticatedUser, setAuthenticatedUser] = useState<Participant | null>(null);
 
   const [nomorWa, setNomorWa] = useState('');
@@ -55,9 +64,16 @@ export const ParticipantLogin: React.FC<ParticipantLoginProps> = ({
   const [isSavingPintar, setIsSavingPintar] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const isExamOpen = examConfig.isExamOpen !== false;
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+
+    if (!isExamOpen) {
+      setErrorMsg('Pintu ujian saat ini sedang ditutup oleh Admin / Trainer. Mohon tunggu hingga ujian dibuka.');
+      return;
+    }
 
     const cleanNik = nik.trim();
     const cleanPass = password.trim();
@@ -68,12 +84,26 @@ export const ParticipantLogin: React.FC<ParticipantLoginProps> = ({
     }
 
     // Match participant in sheet data (prioritize Data_Login first, then merged participants)
-    const foundInLogin = dataLogin.find(
-      (p) => p.nik.toString().trim() === cleanNik
-    );
-    const foundByNik = foundInLogin || participants.find(
-      (p) => p.nik.toString().trim() === cleanNik
-    );
+    let foundByNik =
+      dataLogin.find((p) => p.nik.toString().trim() === cleanNik) ||
+      participants.find((p) => p.nik.toString().trim() === cleanNik);
+
+    // If not found yet (e.g. fresh mobile device before initial GViz sync settled), force a fresh check
+    if (!foundByNik && onRefreshParticipants) {
+      setIsCheckingNik(true);
+      try {
+        await onRefreshParticipants();
+        const freshLogin = getCachedDataLogin();
+        const freshParticipants = getCachedParticipants();
+        foundByNik =
+          freshLogin.find((p) => p.nik.toString().trim() === cleanNik) ||
+          freshParticipants.find((p) => p.nik.toString().trim() === cleanNik);
+      } catch {
+        // Ignore refresh error
+      } finally {
+        setIsCheckingNik(false);
+      }
+    }
 
     if (foundByNik) {
       // Password validation: dynamic running date password (format: Tahun, Bulan, Tanggal) or custom password from sheet
@@ -108,6 +138,10 @@ export const ParticipantLogin: React.FC<ParticipantLoginProps> = ({
 
   const handleStartExam = async () => {
     if (!authenticatedUser || isSavingPintar) return;
+    if (!isExamOpen) {
+      setValidationError('Pintu ujian saat ini sedang ditutup oleh Admin / Trainer.');
+      return;
+    }
 
     const cleanWa = nomorWa.trim();
     const cleanEmail = emailPintar.trim();
@@ -208,6 +242,16 @@ export const ParticipantLogin: React.FC<ParticipantLoginProps> = ({
             </div>
           </div>
 
+          {!isExamOpen && (
+            <div className="mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-300 flex items-start gap-2.5 text-xs text-amber-900">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold block">Pintu Ujian Sedang Ditutup</span>
+                <span>Saat ini akses ujian sedang ditutup oleh Admin / Trainer. Halaman ini akan otomatis terbuka saat Admin mengaktifkannya.</span>
+              </div>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-700">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -279,10 +323,17 @@ export const ParticipantLogin: React.FC<ParticipantLoginProps> = ({
               <button
                 id="submit-login-btn"
                 type="submit"
-                className="w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
+                disabled={!isExamOpen || isCheckingNik}
+                className="w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-slate-400 disabled:cursor-not-allowed text-white font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <LogIn className="w-4 h-4" />
-                <span>Masuk ke Ruang Ujian</span>
+                <span>
+                  {!isExamOpen
+                    ? 'Ujian Sedang Ditutup'
+                    : isCheckingNik
+                    ? 'Memeriksa Data Peserta...'
+                    : 'Masuk ke Ruang Ujian'}
+                </span>
               </button>
             </div>
           </form>

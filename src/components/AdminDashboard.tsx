@@ -52,6 +52,9 @@ import {
   getAdminPassword,
   saveAdminPassword,
   resetAdminPassword,
+  saveAdminPasswordToCloud,
+  resetAdminPasswordToCloud,
+  checkAppsScriptCapabilities,
   verifyAdminPassword,
   saveServerExamConfig,
 } from '../lib/sheetsService';
@@ -105,16 +108,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [showResetResultsModal, setShowResetResultsModal] = useState(false);
   const [showImageGuide, setShowImageGuide] = useState(false);
 
-  // Real-time Server Exam Config Saving State
+  // Real-time Server & Spreadsheet Exam Config Saving State
   const [isSavingConfig, setIsSavingConfig] = useState<boolean>(false);
-  const [configFeedback, setConfigFeedback] = useState<{ success: boolean; message: string } | null>(null);
+  const [configFeedback, setConfigFeedback] = useState<{
+    success: boolean;
+    message: string;
+    needsAppsScriptUpdate?: boolean;
+  } | null>(null);
+  const [isConfigDirty, setIsConfigDirty] = useState<boolean>(false);
+  const [supportsCloudScript, setSupportsCloudScript] = useState<boolean | null>(null);
+
+  React.useEffect(() => {
+    checkAppsScriptCapabilities(false)
+      .then((c) => setSupportsCloudScript(c.supportsConfig))
+      .catch(() => setSupportsCloudScript(false));
+  }, []);
 
   // Local form state for Pengaturan Ujian so edits are preserved and not wiped by background polling
   const [formConfig, setFormConfig] = useState<ExamConfig>(config);
 
   React.useEffect(() => {
-    setFormConfig(config);
-  }, [config.durasiMenit, config.passingGrade, config.judulUjian, config.isExamOpen, config.isRandomizeQuestions, config.acakSoal]);
+    if (!isConfigDirty) {
+      setFormConfig(config);
+    }
+  }, [
+    isConfigDirty,
+    config.durasiMenit,
+    config.passingGrade,
+    config.judulUjian,
+    config.isExamOpen,
+    config.isRandomizeQuestions,
+    config.acakSoal,
+  ]);
 
   const handleSaveExamConfigToServer = async () => {
     setIsSavingConfig(true);
@@ -122,9 +147,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       const res = await saveServerExamConfig(formConfig);
       if (res.success) {
+        setIsConfigDirty(false);
+        if (res.syncedToSpreadsheet) {
+          setSupportsCloudScript(true);
+        }
         setConfigFeedback({
           success: true,
-          message: 'Pengaturan Ujian berhasil disimpan di Server aplikasi ini! Seluruh HP/Laptop peserta yang membuka aplikasi akan otomatis memakai durasi & KKM ini.',
+          message: res.message,
+          needsAppsScriptUpdate: Boolean(res.needsAppsScriptUpdate),
         });
         onUpdateConfig(res.config || formConfig);
       } else {
@@ -144,16 +174,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   // Admin Password Management State
-  const [currentAdminPassword, setCurrentAdminPassword] = useState<string>(getAdminPassword());
+  const [, setCurrentAdminPassword] = useState<string>(getAdminPassword());
   const [oldPasswordInput, setOldPasswordInput] = useState<string>('');
   const [newPasswordInput, setNewPasswordInput] = useState<string>('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState<string>('');
   const [showOldPassword, setShowOldPassword] = useState<boolean>(false);
   const [showNewPassword, setShowNewPassword] = useState<boolean>(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState<boolean>(false);
-  const [passwordFeedback, setPasswordFeedback] = useState<{ success: boolean; message: string } | null>(null);
+  const [isSavingPassword, setIsSavingPassword] = useState<boolean>(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{
+    success: boolean;
+    message: string;
+    needsAppsScriptUpdate?: boolean;
+  } | null>(null);
 
-  const handleChangeAdminPassword = (e: React.FormEvent) => {
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordFeedback(null);
 
@@ -185,41 +220,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
-    const saved = saveAdminPassword(newClean);
-    if (saved) {
-      setCurrentAdminPassword(newClean);
-      setOldPasswordInput('');
-      setNewPasswordInput('');
-      setConfirmPasswordInput('');
-      setPasswordFeedback({
-        success: true,
-        message: 'Password Administrator berhasil diubah! Gunakan password baru ini untuk login berikutnya.',
-      });
-    } else {
-      setPasswordFeedback({
-        success: false,
-        message: 'Gagal menyimpan password baru.',
-      });
+    setIsSavingPassword(true);
+    try {
+      const cloudRes = await saveAdminPasswordToCloud(newClean);
+      if (cloudRes.success) {
+        setCurrentAdminPassword(newClean);
+        setOldPasswordInput('');
+        setNewPasswordInput('');
+        setConfirmPasswordInput('');
+        setPasswordFeedback({
+          success: true,
+          needsAppsScriptUpdate: cloudRes.needsAppsScriptUpdate,
+          message: cloudRes.syncedToSpreadsheet
+            ? 'Password Administrator berhasil diubah & disinkronkan ke Google Spreadsheet (berlaku di seluruh perangkat)!'
+            : 'Password Administrator diubah di perangkat ini. Untuk sinkron ke perangkat lain, perbarui Kode Apps Script 1x di tab Status Spreadsheet atau Hubungkan Akun Google.',
+        });
+      } else {
+        setPasswordFeedback({
+          success: false,
+          message: 'Gagal menyimpan password baru.',
+        });
+      }
+    } finally {
+      setIsSavingPassword(false);
     }
   };
 
-  const handleResetAdminPassword = () => {
+  const handleResetAdminPassword = async () => {
     if (confirm('Kembalikan password admin ke bawaan sistem ("Tcsby123")?')) {
-      resetAdminPassword();
-      setCurrentAdminPassword('Tcsby123');
-      setOldPasswordInput('');
-      setNewPasswordInput('');
-      setConfirmPasswordInput('');
-      setPasswordFeedback({
-        success: true,
-        message: 'Password Administrator telah dikembalikan ke bawaan sistem: "Tcsby123".',
-      });
+      setIsSavingPassword(true);
+      try {
+        const cloudRes = await resetAdminPasswordToCloud();
+        setCurrentAdminPassword('Tcsby123');
+        setOldPasswordInput('');
+        setNewPasswordInput('');
+        setConfirmPasswordInput('');
+        setPasswordFeedback({
+          success: true,
+          needsAppsScriptUpdate: cloudRes.needsAppsScriptUpdate,
+          message: cloudRes.syncedToSpreadsheet
+            ? 'Password Administrator telah dikembalikan ke "Tcsby123" di seluruh perangkat (Google Spreadsheet).'
+            : 'Password Administrator dikembalikan ke bawaan sistem: "Tcsby123" di perangkat ini.',
+        });
+      } finally {
+        setIsSavingPassword(false);
+      }
     }
   };
 
   // Add Question Modal state
   const [showAddModal, setShowAddModal] = useState(false);
   const [isSavingQuestion, setIsSavingQuestion] = useState(false);
+  const [questionFormError, setQuestionFormError] = useState<string | null>(null);
   const [newQuestion, setNewQuestion] = useState<Partial<Question>>({
     pertanyaan: '',
     pilihanA: '',
@@ -275,7 +327,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [gformInput, setGformInput] = useState<string>(gformUrl || getCustomGFormUrl());
   const [isGFormDirty, setIsGFormDirty] = useState<boolean>(false);
   const [isSavingGForm, setIsSavingGForm] = useState<boolean>(false);
-  const [gformFeedback, setGformFeedback] = useState<{ success: boolean; message: string } | null>(null);
+  const [gformFeedback, setGformFeedback] = useState<{
+    success: boolean;
+    message: string;
+    needsAppsScriptUpdate?: boolean;
+  } | null>(null);
 
   React.useEffect(() => {
     if (gformUrl && !isGFormDirty) {
@@ -291,12 +347,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setGformFeedback(null);
     try {
       const res = await saveServerGFormUrl(gformInput);
-      setGformFeedback({ success: res.success, message: res.message });
+      setGformFeedback({
+        success: res.success,
+        message: res.message,
+        needsAppsScriptUpdate: Boolean(res.needsAppsScriptUpdate),
+      });
       if (res.success) {
+        if (res.syncedToSpreadsheet) {
+          setSupportsCloudScript(true);
+        }
         setGformInput(res.url);
         setIsGFormDirty(false);
         onUpdateGFormUrl?.(res.url, res.schema);
-        setTimeout(() => setGformFeedback(null), 6000);
+        if (!res.needsAppsScriptUpdate) {
+          setTimeout(() => setGformFeedback(null), 6000);
+        }
       }
     } catch (err: any) {
       setGformFeedback({
@@ -320,6 +385,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setGformFeedback({
           success: true,
           message: res.message,
+          needsAppsScriptUpdate: Boolean(res.needsAppsScriptUpdate),
         });
       } finally {
         setIsSavingGForm(false);
@@ -454,8 +520,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Handle adding new question
   const handleSaveQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
+    setQuestionFormError(null);
     if (!newQuestion.pertanyaan || !newQuestion.pilihanA || !newQuestion.pilihanB) {
-      alert('Harap lengkapi pertanyaan dan minimal pilihan A dan B.');
+      setQuestionFormError('Harap lengkapi pertanyaan dan minimal pilihan A dan B.');
       return;
     }
 
@@ -512,7 +579,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSeedTemplate = async () => {
     if (!syncStatus.isConnected) {
-      alert('Silakan hubungkan akun Google terlebih dahulu untuk mengisi data ke Google Spreadsheet.');
+      setSeedFeedback({
+        success: false,
+        message: 'Silakan klik "Hubungkan Akun Google" terlebih dahulu untuk mengisi sample data ke Google Spreadsheet.',
+      });
       return;
     }
 
@@ -1456,18 +1526,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 {gformFeedback && (
                   <div
-                    className={`mt-2 p-3 rounded-lg text-xs flex items-center gap-2 ${
-                      gformFeedback.success
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-rose-50 text-rose-800 border border-rose-200'
+                    className={`mt-2 p-3 rounded-lg text-xs space-y-2 ${
+                      !gformFeedback.success
+                        ? 'bg-rose-50 text-rose-800 border border-rose-200'
+                        : gformFeedback.needsAppsScriptUpdate
+                        ? 'bg-amber-50 text-amber-900 border border-amber-300'
+                        : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                     }`}
                   >
-                    {gformFeedback.success ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <div className="flex items-start gap-2">
+                      {!gformFeedback.success ? (
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      ) : gformFeedback.needsAppsScriptUpdate ? (
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      )}
+                      <span className="font-semibold leading-relaxed">{gformFeedback.message}</span>
+                    </div>
+                    {gformFeedback.needsAppsScriptUpdate && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleCopyAppsScript}
+                          className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedScript ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedScript ? 'Kode Apps Script v2.0 Disalin!' : 'Salin Kode Apps Script v2.0'}</span>
+                        </button>
+                        {!syncStatus.isConnected && (
+                          <button
+                            type="button"
+                            onClick={onConnectGoogle}
+                            className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-[11px] font-bold cursor-pointer"
+                          >
+                            Atau Hubungkan Akun Google Sekarang
+                          </button>
+                        )}
+                      </div>
                     )}
-                    <span className="font-semibold">{gformFeedback.message}</span>
                   </div>
                 )}
 
@@ -1734,34 +1831,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* Sub Tab 4: Pengaturan Ujian */}
       {activeAdminSubTab === 'pengaturan' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 max-w-2xl">
-          <div className="flex items-center justify-between pb-4 border-b border-slate-100 mb-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100 mb-5">
             <div>
               <h3 className="text-base font-bold text-slate-900">
                 Konfigurasi Parameter Ujian Realtime
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Atur durasi waktu pengerjaan, standar kelulusan KKM, dan status pintu ujian untuk seluruh peserta.
+                Atur durasi waktu pengerjaan, standar kelulusan KKM, dan status pintu ujian untuk seluruh perangkat peserta.
               </p>
             </div>
-            <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
-              Sinkron Server Lokal
+            <span
+              className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                supportsCloudScript || syncStatus.isConnected
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {supportsCloudScript || syncStatus.isConnected
+                ? 'Sinkron Lintas Perangkat (Spreadsheet)'
+                : 'Perlu Update Apps Script 1x / Hubungkan Google'}
             </span>
           </div>
 
           {configFeedback && (
             <div
-              className={`mb-5 p-3.5 rounded-xl border text-xs font-semibold flex items-start gap-2.5 ${
-                configFeedback.success
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              className={`mb-5 p-3.5 rounded-xl border text-xs font-semibold space-y-2 ${
+                !configFeedback.success
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : configFeedback.needsAppsScriptUpdate
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
               }`}
             >
-              {configFeedback.success ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2.5">
+                {!configFeedback.success ? (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                ) : configFeedback.needsAppsScriptUpdate ? (
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                )}
+                <span className="leading-relaxed">{configFeedback.message}</span>
+              </div>
+
+              {configFeedback.needsAppsScriptUpdate && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 pl-6">
+                  <button
+                    type="button"
+                    onClick={handleCopyAppsScript}
+                    className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-2xs"
+                  >
+                    {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedScript ? 'Kode Apps Script v2.0 Disalin!' : 'Salin Kode Apps Script v2.0'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveAdminSubTab('spreadsheet')}
+                    className="px-2.5 py-1.5 bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    Panduan Pasang (1 Menit)
+                  </button>
+                  {!syncStatus.isConnected && (
+                    <button
+                      type="button"
+                      onClick={onConnectGoogle}
+                      className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                    >
+                      Hubungkan Akun Google
+                    </button>
+                  )}
+                </div>
               )}
-              <span>{configFeedback.message}</span>
             </div>
           )}
 
@@ -1773,7 +1913,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <input
                 type="text"
                 value={formConfig.judulUjian || 'Training Projap CIF H7'}
-                onChange={(e) => setFormConfig({ ...formConfig, judulUjian: e.target.value })}
+                onChange={(e) => {
+                  setIsConfigDirty(true);
+                  setFormConfig({ ...formConfig, judulUjian: e.target.value });
+                }}
                 className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -1789,9 +1932,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="1"
                     max="180"
                     value={formConfig.durasiMenit}
-                    onChange={(e) =>
-                      setFormConfig({ ...formConfig, durasiMenit: Math.max(1, Number(e.target.value) || 15) })
-                    }
+                    onChange={(e) => {
+                      setIsConfigDirty(true);
+                      setFormConfig({ ...formConfig, durasiMenit: Math.max(1, Number(e.target.value) || 15) });
+                    }}
                     className="w-full pl-3.5 pr-10 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                   <Clock className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
@@ -1809,9 +1953,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="10"
                     max="100"
                     value={formConfig.passingGrade}
-                    onChange={(e) =>
-                      setFormConfig({ ...formConfig, passingGrade: Math.min(100, Math.max(0, Number(e.target.value) || 70)) })
-                    }
+                    onChange={(e) => {
+                      setIsConfigDirty(true);
+                      setFormConfig({ ...formConfig, passingGrade: Math.min(100, Math.max(0, Number(e.target.value) || 70)) });
+                    }}
                     className="w-full pl-3.5 pr-10 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                   <Award className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
@@ -1825,11 +1970,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <input
                   type="checkbox"
                   checked={formConfig.isExamOpen}
-                  onChange={(e) => setFormConfig({ ...formConfig, isExamOpen: e.target.checked })}
+                  onChange={(e) => {
+                    setIsConfigDirty(true);
+                    setFormConfig({ ...formConfig, isExamOpen: e.target.checked });
+                  }}
                   className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500"
                 />
                 <span className="text-xs font-semibold text-slate-800">
-                  Buka Pintu Ujian (Peserta dapat langsung memilih jenis ujian &amp; mulai mengerjakan)
+                  Buka Pintu Ujian (Peserta dapat login &amp; mulai mengerjakan ujian)
                 </span>
               </label>
 
@@ -1837,7 +1985,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <input
                   type="checkbox"
                   checked={formConfig.isRandomizeQuestions ?? formConfig.acakSoal ?? false}
-                  onChange={(e) => setFormConfig({ ...formConfig, acakSoal: e.target.checked, isRandomizeQuestions: e.target.checked })}
+                  onChange={(e) => {
+                    setIsConfigDirty(true);
+                    setFormConfig({ ...formConfig, acakSoal: e.target.checked, isRandomizeQuestions: e.target.checked });
+                  }}
                   className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500"
                 />
                 <span className="text-xs font-semibold text-slate-800">
@@ -1846,16 +1997,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </label>
             </div>
 
-            <div className="pt-4 border-t border-slate-200">
+            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row gap-2.5">
               <button
                 type="button"
                 onClick={handleSaveExamConfigToServer}
                 disabled={isSavingConfig}
-                className="w-full py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
+                className="flex-1 py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Send className={`w-4 h-4 ${isSavingConfig ? 'animate-spin' : ''}`} />
-                <span>{isSavingConfig ? 'Menyimpan & Menerapkan...' : 'Simpan & Terapkan Pengaturan ke Seluruh Peserta'}</span>
+                <span>{isSavingConfig ? 'Menyimpan & Menyinkronkan...' : 'Simpan & Terapkan Pengaturan ke Seluruh Perangkat'}</span>
               </button>
+              {isConfigDirty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormConfig(config);
+                    setIsConfigDirty(false);
+                  }}
+                  className="px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs transition-colors cursor-pointer"
+                >
+                  Batalkan Edit
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1873,7 +2036,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 Ubah Password Portal Admin
               </h3>
               <p className="text-xs text-slate-500">
-                Atur kata sandi baru untuk login ke sistem Administrator
+                Atur kata sandi baru untuk login ke sistem Administrator (sinkron via Google Spreadsheet)
               </p>
             </div>
           </div>
@@ -1881,18 +2044,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="mt-4 pt-4 border-t border-slate-100">
             {passwordFeedback && (
               <div
-                className={`p-3.5 rounded-xl border mb-5 text-xs font-semibold flex items-start gap-2.5 ${
-                  passwordFeedback.success
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                className={`p-3.5 rounded-xl border mb-5 text-xs font-semibold space-y-2 ${
+                  !passwordFeedback.success
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : passwordFeedback.needsAppsScriptUpdate
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 }`}
               >
-                {passwordFeedback.success ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                <div className="flex items-start gap-2.5">
+                  {passwordFeedback.success ? (
+                    <CheckCircle2 className={`w-4 h-4 shrink-0 mt-0.5 ${passwordFeedback.needsAppsScriptUpdate ? 'text-amber-600' : 'text-emerald-600'}`} />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                  )}
+                  <span>{passwordFeedback.message}</span>
+                </div>
+                {passwordFeedback.needsAppsScriptUpdate && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 pl-6">
+                    <button
+                      type="button"
+                      onClick={handleCopyAppsScript}
+                      className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedScript ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedScript ? 'Kode Apps Script v2.0 Disalin!' : 'Salin Kode Apps Script v2.0'}</span>
+                    </button>
+                  </div>
                 )}
-                <span>{passwordFeedback.message}</span>
               </div>
             )}
 
@@ -1969,16 +2148,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3">
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={isSavingPassword}
+                  className="w-full sm:w-auto px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Lock className="w-3.5 h-3.5" />
-                  <span>Simpan Password Baru</span>
+                  <span>{isSavingPassword ? 'Menyimpan...' : 'Simpan Password Baru'}</span>
                 </button>
 
                 <button
                   type="button"
+                  disabled={isSavingPassword}
                   onClick={handleResetAdminPassword}
-                  className="w-full sm:w-auto px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs transition-colors cursor-pointer"
+                  className="w-full sm:w-auto px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 font-semibold rounded-xl text-xs transition-colors cursor-pointer"
                   title="Kembalikan ke password default 'Tcsby123'"
                 >
                   <span>Reset Ke Bawaan ('Tcsby123')</span>
@@ -2006,6 +2187,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
 
             <form onSubmit={handleSaveQuestion} className="space-y-4 text-xs">
+              {questionFormError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                  <span>{questionFormError}</span>
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-slate-700 uppercase tracking-wider mb-1">
                   Kategori / Topik Soal

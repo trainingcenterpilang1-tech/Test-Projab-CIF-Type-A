@@ -54,6 +54,10 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
 
 
 
+  // Ordered questions state (supports config.isRandomizeQuestions / config.acakSoal while keeping canonical q.id)
+  const [orderedQuestions, setOrderedQuestions] = useState<Question[]>(questions);
+  const questionOrderIdsRef = useRef<number[]>(questions.map((q) => q.id));
+
   // Time tracking
   const totalSeconds = config.durasiMenit * 60;
   const [secondsRemaining, setSecondsRemaining] = useState(totalSeconds);
@@ -63,8 +67,27 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
   // Storage key for recovery during active session
   const activeSessionKey = `projap_cif_session_${participant.nik}`;
 
-  // Restore saved state if page refreshed accidentally
+  // Build or restore question order + saved session state
   useEffect(() => {
+    const shouldRandomize = Boolean(config.isRandomizeQuestions ?? config.acakSoal);
+    const buildOrdered = (orderIds?: number[]): Question[] => {
+      if (Array.isArray(orderIds) && orderIds.length === questions.length) {
+        const byId = new Map(questions.map((q) => [q.id, q]));
+        const restored = orderIds.map((id) => byId.get(id)).filter((q): q is Question => Boolean(q));
+        if (restored.length === questions.length) {
+          return restored;
+        }
+      }
+      const copy = [...questions];
+      if (shouldRandomize) {
+        for (let i = copy.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+      }
+      return copy;
+    };
+
     try {
       const saved = localStorage.getItem(activeSessionKey);
       if (saved) {
@@ -74,6 +97,10 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
           answersRef.current = parsed.answers;
         }
         if (parsed.flagged) setFlagged(parsed.flagged);
+        const resolvedOrder = buildOrdered(parsed.questionOrder);
+        setOrderedQuestions(resolvedOrder);
+        questionOrderIdsRef.current = resolvedOrder.map((q) => q.id);
+
         if (parsed.startTime) {
           const started = new Date(parsed.startTime);
           startTimeRef.current = started;
@@ -83,19 +110,25 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
         }
       } else {
         startTimeRef.current = new Date();
+        const initialOrder = buildOrdered();
+        setOrderedQuestions(initialOrder);
+        questionOrderIdsRef.current = initialOrder.map((q) => q.id);
         localStorage.setItem(
           activeSessionKey,
           JSON.stringify({
             startTime: startTimeRef.current.toISOString(),
             answers: {},
             flagged: {},
+            questionOrder: questionOrderIdsRef.current,
           })
         );
       }
     } catch (e) {
       console.warn('Session cache read error', e);
+      setOrderedQuestions(questions);
+      questionOrderIdsRef.current = questions.map((q) => q.id);
     }
-  }, [participant.nik, totalSeconds]);
+  }, [participant.nik, totalSeconds, questions, config.isRandomizeQuestions, config.acakSoal, activeSessionKey]);
 
   // Persist answers changes
   const saveAnswersState = (newAnswers: Record<number, string>, newFlagged: Record<number, boolean>) => {
@@ -106,6 +139,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
           startTime: startTimeRef.current.toISOString(),
           answers: newAnswers,
           flagged: newFlagged,
+          questionOrder: questionOrderIdsRef.current,
         })
       );
     } catch (e) {
@@ -132,11 +166,11 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
     saveAnswersState(answers, updatedFlagged);
   };
 
-  const answeredCount = Object.keys(answers).length;
-  const unansweredCount = questions.length - answeredCount;
-  const flaggedCount = Object.values(flagged).filter(Boolean).length;
+  const answeredCount = orderedQuestions.filter((q) => Boolean(answers[q.id])).length;
+  const unansweredCount = orderedQuestions.length - answeredCount;
+  const flaggedCount = orderedQuestions.filter((q) => Boolean(flagged[q.id])).length;
 
-  const currentQuestion = questions[currentIndex] || questions[0];
+  const currentQuestion = orderedQuestions[currentIndex] || orderedQuestions[0] || questions[0];
 
   const handleAttemptFinish = () => {
     if (unansweredCount > 0) {
@@ -458,7 +492,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
           <div className="text-right hidden sm:block">
             <div className="text-xs text-slate-500">Progress Ujian</div>
             <div className="text-xs font-bold text-slate-800">
-              {answeredCount} / {questions.length} Terjawab
+              {answeredCount} / {orderedQuestions.length} Terjawab
             </div>
           </div>
 
@@ -508,7 +542,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
                   {currentIndex + 1}
                 </span>
                 <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                  Dari {questions.length} Soal
+                  Dari {orderedQuestions.length} Soal
                 </span>
               </div>
 
@@ -587,9 +621,9 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
                 <span>Sebelumnya</span>
               </button>
 
-              {currentIndex < questions.length - 1 ? (
+              {currentIndex < orderedQuestions.length - 1 ? (
                 <button
-                  onClick={() => setCurrentIndex((prev) => Math.min(questions.length - 1, prev + 1))}
+                  onClick={() => setCurrentIndex((prev) => Math.min(orderedQuestions.length - 1, prev + 1))}
                   className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs sm:text-sm flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                 >
                   <span>Berikutnya</span>
@@ -615,13 +649,13 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
             <h3 className="text-sm font-bold text-slate-900 mb-3 pb-2 border-b border-slate-100 flex items-center justify-between">
               <span>Nomor Soal</span>
               <span className="text-xs font-normal text-slate-500">
-                {answeredCount}/{questions.length} Terjawab
+                {answeredCount}/{orderedQuestions.length} Terjawab
               </span>
             </h3>
 
             {/* Palette Grid */}
             <div className="grid grid-cols-5 gap-2 mb-4">
-              {questions.map((q, idx) => {
+              {orderedQuestions.map((q, idx) => {
                 const isAnswered = Boolean(answers[q.id]);
                 const isFlagged = Boolean(flagged[q.id]);
                 const isCurrent = idx === currentIndex;
@@ -706,7 +740,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
               <span className="text-rose-600 font-bold bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
                 {unansweredCount} soal yang belum dijawab
               </span>{' '}
-              dari total {questions.length} butir soal. Anda wajib menjawab seluruh soal terlebih dahulu.
+              dari total {orderedQuestions.length} butir soal. Anda wajib menjawab seluruh soal terlebih dahulu.
             </p>
 
             {/* List of unanswered question numbers */}
@@ -715,7 +749,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
                 Nomor Soal Yang Masih Kosong (Klik nomor untuk langsung menjawab):
               </span>
               <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                {questions.map((q, idx) => {
+                {orderedQuestions.map((q, idx) => {
                   const isAnswered = Boolean(answers[q.id]);
                   if (isAnswered) return null;
                   return (
@@ -741,7 +775,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const firstUnanswered = questions.findIndex((q) => !answers[q.id]);
+                  const firstUnanswered = orderedQuestions.findIndex((q) => !answers[q.id]);
                   if (firstUnanswered !== -1) {
                     setCurrentIndex(firstUnanswered);
                   }
@@ -769,14 +803,14 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
               Konfirmasi Selesai Ujian?
             </h3>
             <p className="text-xs text-center text-slate-500 mb-4">
-              Seluruh {questions.length} soal telah terjawab lengkap. Setelah dikirim, jawaban Anda akan langsung tersimpan ke Google Spreadsheet sheet <strong className="text-blue-600">Hasil_Jawaban</strong> dan skor akhir Anda akan ditampilkan secara real-time.
+              Seluruh {orderedQuestions.length} soal telah terjawab lengkap. Setelah dikirim, jawaban Anda akan langsung tersimpan ke Google Spreadsheet sheet <strong className="text-blue-600">Hasil_Jawaban</strong> dan skor akhir Anda akan ditampilkan secara real-time.
             </p>
 
             {/* Stats Overview */}
             <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 mb-5 space-y-2 text-xs">
               <div className="flex justify-between text-slate-700">
                 <span>Total Soal:</span>
-                <span className="font-bold">{questions.length} Soal</span>
+                <span className="font-bold">{orderedQuestions.length} Soal</span>
               </div>
               <div className="flex justify-between text-emerald-700">
                 <span>Soal Terjawab:</span>

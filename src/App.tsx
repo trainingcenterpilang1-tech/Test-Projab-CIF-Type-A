@@ -502,6 +502,9 @@ export default function App() {
                   existingResults={results}
                   onViewResult={(r) => setActiveResult(r)}
                   onOpenAdminLogin={() => setIsAdminModalOpen(true)}
+                  onRefreshParticipants={async () => {
+                    await syncDataFromSheets(true);
+                  }}
                 />
               </div>
             )}
