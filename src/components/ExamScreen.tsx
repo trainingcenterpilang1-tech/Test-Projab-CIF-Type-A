@@ -61,7 +61,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
   const timerIntervalRef = useRef<any>(null);
 
   // Storage key for recovery during active session
-  const activeSessionKey = `evabul_session_${participant.nik}`;
+  const activeSessionKey = `projap_cif_session_${participant.nik}`;
 
   // Restore saved state if page refreshed accidentally
   useEffect(() => {

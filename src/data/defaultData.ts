@@ -1,25 +1,17 @@
 import { Participant, Question, ExamResult, ExamConfig } from '../types';
 
-export const SPREADSHEET_ID = '1Rxb_sZGIgmUFhLhMVG65I-qpdi-v1tpj_c2tAZHsKiQ';
-export const SPREADSHEET_URL = 'https://docs.google.com/spreadsheets/d/1Rxb_sZGIgmUFhLhMVG65I-qpdi-v1tpj_c2tAZHsKiQ/edit?gid=537994683#gid=537994683';
-export const PERMANENT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzmif0OC750DvnqekRcCSJ1JLNCmu--5Pe-pSaig78OL9oOPaFPxB9Cek45GyB8Mfx4/exec';
+export const SPREADSHEET_ID = '1Z149wSMJUpm7KOeu8rVcQO9beWMBf1EKNQgxA63rdRs';
+export const SPREADSHEET_URL = 'https://docs.google.com/spreadsheets/d/1Z149wSMJUpm7KOeu8rVcQO9beWMBf1EKNQgxA63rdRs/edit?gid=2084422778#gid=2084422778';
+export const PERMANENT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxCL2fOksVU5DxGe_Y9ieT5yLC0B3cFEawpTWPhpRAZtIAjU-iu0F0bdkX1jWSjO3HmMw/exec';
 
-export const DATA_PESERTA_SPREADSHEET_ID = '1UA25lXcVWwtnzY8Z3MdrUAdRYSzVS1rI3ZAn33TOtnA';
-export const DATA_PESERTA_SPREADSHEET_URL = 'https://docs.google.com/spreadsheets/d/1UA25lXcVWwtnzY8Z3MdrUAdRYSzVS1rI3ZAn33TOtnA/edit?gid=740646112#gid=740646112';
 export const DATA_PESERTA_SHEET_NAME = 'Data_Peserta';
-export const DATA_PESERTA_GID = '740646112';
-
-// Supabase Database Connection (Permanent configuration for Participant Login Data)
-export const SUPABASE_URL = 'https://dzsxnkcuzioydvsmqwcn.supabase.co';
-export const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImR6c3hua2N1emlveWR2c21xd2NuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTEwNjc3NDYsImV4cCI6MjEwNjY0Mzc0Nn0.ck4rpDWVzK-Pxe_c6LD8aKIbS0-kCTMRbHOVL-CQKoY';
-export const SUPABASE_TABLE_DATA_PESERTA = 'Data_Peserta';
 
 export const DEFAULT_EXAM_CONFIG: ExamConfig = {
   durasiMenit: 20,
   passingGrade: 70,
   acakSoal: false,
   isRandomizeQuestions: false,
-  judulUjian: 'Training CSCI H7',
+  judulUjian: 'Training Projap CIF H7',
   lokasiCabang: 'Indomaret Cabang Surabaya',
   isExamOpen: true,
 };
@@ -65,7 +57,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Provit toko',
     kunciJawaban: 'D',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 2,
@@ -76,7 +68,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Indikator yang digunakan agar tidak mendapatkan SP',
     kunciJawaban: 'A',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 3,
@@ -87,7 +79,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Acuan yang digunakan agar tidak mendapatkan SP',
     kunciJawaban: 'B',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 4,
@@ -98,7 +90,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Sales Paling Murah',
     kunciJawaban: 'D',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 5,
@@ -109,7 +101,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Jika toko belum dilakukan SO, insentif tetap diberikan',
     kunciJawaban: 'B',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 6,
@@ -120,7 +112,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Gross Margin',
     kunciJawaban: 'D',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 7,
@@ -131,7 +123,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Store Junior Leader',
     kunciJawaban: 'A',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 8,
@@ -142,7 +134,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: '100% < Ach ≤ 150% Pencapaian KPI sesuai target dengan hasil yang baik',
     kunciJawaban: 'A',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 9,
@@ -153,7 +145,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: '≥ 170 Pencapaian KPI melebihi target secara signifikan',
     kunciJawaban: 'C',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 10,
@@ -164,7 +156,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: '95% <  Ach ≤ 100% Pencapaian KPI mendekati target dengan perbaikan yang dibutuhkan',
     kunciJawaban: 'A',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 11,
@@ -175,7 +167,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Tidak mendapatkan SP',
     kunciJawaban: 'D',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 12,
@@ -186,7 +178,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Standar pelayanan toko',
     kunciJawaban: 'C',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 13,
@@ -197,7 +189,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'KPI dirancang untuk mengukur NKL, tanpa mendorong perbaikan berkelanjutan, dan memastikan pencapaian target perusahaan secara optimal',
     kunciJawaban: 'A',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 14,
@@ -208,7 +200,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'EXCELLENT',
     kunciJawaban: 'C',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
   {
     id: 15,
@@ -219,7 +211,7 @@ export const INITIAL_QUESTIONS: Question[] = [
     pilihanD: 'Semua benar',
     kunciJawaban: 'D',
     bobot: 10,
-    kategori: 'Training CSCI',
+    kategori: 'Training Projap CIF',
   },
 ];
 

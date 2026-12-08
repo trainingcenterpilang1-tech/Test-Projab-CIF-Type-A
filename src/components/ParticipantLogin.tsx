@@ -182,7 +182,7 @@ export const ParticipantLogin: React.FC<ParticipantLoginProps> = ({
           </div>
 
           <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white mb-2 leading-snug">
-            {examConfig.judulUjian || 'Training CSCI H7'}
+            {examConfig.judulUjian || 'Training Projap CIF H7'}
           </h1>
 
           <p className="text-xs text-emerald-50/90 leading-relaxed mb-3">

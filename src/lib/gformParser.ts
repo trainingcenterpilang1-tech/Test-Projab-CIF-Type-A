@@ -14,7 +14,7 @@ export const KNOWN_GFORM_SCHEMAS: Record<string, GFormSchema> = {
   '1FAIpQLSchCEMYnxkpKxHYI7E5NcEEKe9-kSZCOJU2aXU9evys58ztDQ': {
     formId: '1FAIpQLSchCEMYnxkpKxHYI7E5NcEEKe9-kSZCOJU2aXU9evys58ztDQ',
     formUrl: 'https://docs.google.com/forms/d/e/1FAIpQLSchCEMYnxkpKxHYI7E5NcEEKe9-kSZCOJU2aXU9evys58ztDQ/viewform',
-    title: 'SOAL TEST CSCI TYPE A PRODSUS MODUL A (MISDO, BUAH OLAHAN, PIZZA, ICIP-ICIP)',
+    title: 'SOAL TEST Projap CIF TYPE A PRODSUS MODUL A (MISDO, BUAH OLAHAN, PIZZA, ICIP-ICIP)',
     fields: {
       namaLengkap: 'entry.205349234',
       nik: 'entry.49005209',
@@ -54,7 +54,7 @@ export const KNOWN_GFORM_SCHEMAS: Record<string, GFormSchema> = {
   '1FAIpQLSfzDkuspFeo7AeQmTmrQbhk3Mpd6mP0Wtg3m119qL8z72QT9A': {
     formId: '1FAIpQLSfzDkuspFeo7AeQmTmrQbhk3Mpd6mP0Wtg3m119qL8z72QT9A',
     formUrl: 'https://docs.google.com/forms/d/e/1FAIpQLSfzDkuspFeo7AeQmTmrQbhk3Mpd6mP0Wtg3m119qL8z72QT9A/viewform',
-    title: 'SOAL TEST CSCI (Default)',
+    title: 'SOAL TEST Projap CIF (Default)',
     fields: {
       namaLengkap: 'entry.205349234',
       nik: 'entry.49005209',

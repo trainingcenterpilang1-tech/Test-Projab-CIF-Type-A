@@ -1,9 +1,4 @@
 import { ExamResult, GFormSchema } from '../types';
-import {
-  SUPABASE_URL,
-  SUPABASE_ANON_KEY,
-  SUPABASE_TABLE_DATA_PESERTA,
-} from '../data/defaultData';
 import { triggerAppSync } from './sheetsService';
 import {
   extractGFormId,
@@ -17,10 +12,8 @@ export const DEFAULT_GFORM_VIEW_URL =
 export const DEFAULT_GFORM_RESPONSE_URL =
   'https://docs.google.com/forms/d/e/1FAIpQLSfzDkuspFeo7AeQmTmrQbhk3Mpd6mP0Wtg3m119qL8z72QT9A/formResponse';
 
-const GFORM_STORAGE_KEY = 'stm_custom_gform_url';
-const GFORM_SCHEMA_STORAGE_KEY = 'stm_custom_gform_schema';
-const SUPABASE_GFORM_KEY = '__CONFIG_GFORM__';
-const SUPABASE_GFORM_SCHEMA_KEY = '__CONFIG_GFORM_SCHEMA__';
+const GFORM_STORAGE_KEY = 'projap_cif_custom_gform_url';
+const GFORM_SCHEMA_STORAGE_KEY = 'projap_cif_custom_gform_schema';
 
 // Mapping of questions and participant info to legacy Google Form entry IDs (fallback)
 export const GFORM_ENTRY_IDS = {
@@ -234,51 +227,6 @@ export function resetCustomGFormUrl(): void {
   } catch {}
 }
 
-async function upsertSupabaseConfigRow(nipKey: string, valueStr: string): Promise<boolean> {
-  try {
-    const patchRes = await fetch(
-      `${SUPABASE_URL}/rest/v1/${SUPABASE_TABLE_DATA_PESERTA}?nip=eq.${encodeURIComponent(nipKey)}`,
-      {
-        method: 'PATCH',
-        headers: {
-          'apikey': SUPABASE_ANON_KEY,
-          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-          'Content-Type': 'application/json',
-          'Prefer': 'return=representation',
-        },
-        body: JSON.stringify({ nama: valueStr }),
-      }
-    );
-
-    if (patchRes.ok) {
-      const patchData = await patchRes.json().catch(() => []);
-      if (Array.isArray(patchData) && patchData.length > 0) {
-        return true;
-      }
-    }
-
-    const postRes = await fetch(`${SUPABASE_URL}/rest/v1/${SUPABASE_TABLE_DATA_PESERTA}`, {
-      method: 'POST',
-      headers: {
-        'apikey': SUPABASE_ANON_KEY,
-        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=representation',
-      },
-      body: JSON.stringify({
-        nip: nipKey,
-        nama: valueStr,
-        jenis_training: 'CONFIG',
-        departemen: 'SYSTEM',
-      }),
-    });
-    return postRes.ok;
-  } catch (err) {
-    console.warn(`[GForm] Supabase upsert error (${nipKey}):`, err);
-    return false;
-  }
-}
-
 export async function fetchServerGFormConfig(): Promise<{
   url: string;
   schema: GFormSchema | null;
@@ -286,61 +234,21 @@ export async function fetchServerGFormConfig(): Promise<{
   let fetchedUrl: string | null = null;
   let fetchedSchema: GFormSchema | null = null;
 
-  // 1. Primary: Query Supabase Cloud Database rows (__CONFIG_GFORM__ and __CONFIG_GFORM_SCHEMA__)
+  // Query this app's isolated server API /api/gform/config
   try {
-    const supabaseUrl = `${SUPABASE_URL}/rest/v1/${SUPABASE_TABLE_DATA_PESERTA}?select=nip,nama&nip=in.(${SUPABASE_GFORM_KEY},${SUPABASE_GFORM_SCHEMA_KEY})`;
-    const res = await fetch(supabaseUrl, {
-      method: 'GET',
-      headers: {
-        'apikey': SUPABASE_ANON_KEY,
-        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-        'Accept': 'application/json',
-      },
-      cache: 'no-store',
-    });
-
+    const res = await fetch('/api/gform/config', { cache: 'no-store' });
     if (res.ok) {
-      const rows = await res.json();
-      if (Array.isArray(rows)) {
-        for (const row of rows) {
-          if (row?.nip === SUPABASE_GFORM_KEY && typeof row?.nama === 'string') {
-            const rawUrl = row.nama.trim();
-            if (isValidGFormUrl(rawUrl)) {
-              fetchedUrl = normalizeGFormViewUrl(rawUrl);
-              saveCachedGFormUrl(fetchedUrl);
-            }
-          } else if (row?.nip === SUPABASE_GFORM_SCHEMA_KEY && typeof row?.nama === 'string') {
-            try {
-              const parsed = JSON.parse(row.nama) as GFormSchema;
-              if (parsed && typeof parsed === 'object' && parsed.questions) {
-                fetchedSchema = parsed;
-              }
-            } catch {}
-          }
-        }
+      const data = await res.json();
+      if (data?.success && typeof data.gformUrl === 'string' && isValidGFormUrl(data.gformUrl)) {
+        fetchedUrl = normalizeGFormViewUrl(data.gformUrl);
+        saveCachedGFormUrl(fetchedUrl);
+      }
+      if (data?.gformSchema && typeof data.gformSchema === 'object') {
+        fetchedSchema = data.gformSchema as GFormSchema;
       }
     }
-  } catch (err) {
-    console.warn('[GForm] Direct Supabase GForm config fetch error:', err);
-  }
-
-  // 2. Secondary: Fallback to Express server API /api/gform/config if Supabase did not yield URL or schema
-  if (!fetchedUrl || !fetchedSchema) {
-    try {
-      const res = await fetch('/api/gform/config', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        if (!fetchedUrl && data?.success && typeof data.gformUrl === 'string' && isValidGFormUrl(data.gformUrl)) {
-          fetchedUrl = normalizeGFormViewUrl(data.gformUrl);
-          saveCachedGFormUrl(fetchedUrl);
-        }
-        if (!fetchedSchema && data?.gformSchema && typeof data.gformSchema === 'object') {
-          fetchedSchema = data.gformSchema as GFormSchema;
-        }
-      }
-    } catch {
-      // Ignore static hosting 404
-    }
+  } catch {
+    // Ignore static hosting 404
   }
 
   if (!fetchedUrl) return null;
@@ -404,13 +312,7 @@ export async function saveServerGFormUrl(url: string): Promise<{
 
   triggerAppSync();
 
-  const savedUrlToCloud = await upsertSupabaseConfigRow(SUPABASE_GFORM_KEY, normalized);
-  let savedSchemaToCloud = false;
-  if (schema) {
-    savedSchemaToCloud = await upsertSupabaseConfigRow(SUPABASE_GFORM_SCHEMA_KEY, JSON.stringify(schema));
-  }
-
-  // Secondary: Also save to Express server API if running
+  let savedToServer = false;
   try {
     const res = await fetch('/api/gform/config', {
       method: 'POST',
@@ -419,6 +321,7 @@ export async function saveServerGFormUrl(url: string): Promise<{
     });
     if (res.ok) {
       await res.json().catch(() => null);
+      savedToServer = true;
     }
   } catch {
     // Ignore static hosting 404
@@ -437,8 +340,8 @@ export async function saveServerGFormUrl(url: string): Promise<{
     success: true,
     url: normalized,
     schema,
-    message: (savedUrlToCloud || savedSchemaToCloud)
-      ? `Link Google Form baru berhasil disimpan ke Cloud Database & langsung diterapkan ke seluruh peserta${schemaInfo}`
+    message: savedToServer
+      ? `Link Google Form baru berhasil disimpan ke Server & langsung diterapkan ke seluruh peserta${schemaInfo}`
       : `Link Google Form baru berhasil disimpan dan diterapkan${schemaInfo}`,
   };
 }

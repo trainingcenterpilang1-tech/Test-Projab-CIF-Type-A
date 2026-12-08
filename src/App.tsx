@@ -87,10 +87,10 @@ export default function App() {
   const syncDataFromSheets = useCallback(async (silent: boolean = false) => {
     setSyncStatus((prev) => ({ ...prev, isLoading: true, error: null }));
     try {
-      // Ensure active Spreadsheet ID & Apps Script URL are synchronized from Cloud Database FIRST
+      // Ensure active Spreadsheet ID & Apps Script URL use permanent locked configuration
       await syncServerSpreadsheetConfig();
 
-      // Sync live exam config, GForm URL/Schema & participants from Cloud Database & Google Sheets
+      // Sync live exam config, GForm URL/Schema & participants from app server & permanent Google Sheets
       const [serverCfg, serverGFormCfg, fetchedPeserta, fetchedQuestions, fetchedResults] = await Promise.all([
         fetchServerExamConfig(),
         fetchServerGFormConfig(),
@@ -125,7 +125,7 @@ export default function App() {
       }
 
       // Hasil_Jawaban: Merge fetched results with local CBT cache and respect reset timestamp
-      const lastResetStr = localStorage.getItem('stm_last_reset_timestamp');
+      const lastResetStr = localStorage.getItem('projap_cif_last_reset_timestamp');
       const lastResetTime = lastResetStr ? Number(lastResetStr) : 0;
 
       // Filter out sheet results that are from before the last reset
@@ -181,7 +181,7 @@ export default function App() {
 
   // Fetch live sheets data immediately on mount and setup auto-sync
   useEffect(() => {
-    // 1. Immediately fetch latest live configuration & GForm link from Cloud Database
+    // 1. Immediately fetch latest live configuration & GForm link from app server
     fetchServerExamConfig().then((serverCfg) => {
       if (serverCfg) {
         setConfig(serverCfg);
@@ -224,7 +224,7 @@ export default function App() {
     let bc: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
       try {
-        bc = new BroadcastChannel('stm_sync_channel');
+        bc = new BroadcastChannel('projap_cif_sync_channel');
         bc.onmessage = () => {
           syncDataFromSheets(true);
         };
@@ -235,7 +235,7 @@ export default function App() {
 
     // 5. Cross-tab storage event
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === 'stm_last_sync_timestamp' || e.key === 'stm_results_cache') {
+      if (e.key === 'projap_cif_last_sync_timestamp' || e.key === 'projap_cif_results_cache') {
         syncDataFromSheets(true);
       }
     };
@@ -512,7 +512,7 @@ export default function App() {
         {isAdmin && (
           <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6">
             {adminTab === 'dashboard' ? (
-              /* Aktivitas & Status Peserta mengambil data dari database Data_Peserta (Supabase) */
+              /* Aktivitas & Status Peserta mengambil data dari Google Sheet Data_Peserta */
               <AdminDashboard
                 participants={dataLogin}
                 questions={questions}
@@ -576,7 +576,7 @@ export default function App() {
       {/* Responsive Footer */}
       <footer className="bg-white border-t border-slate-200 py-3.5 px-4 sm:px-6 text-xs text-slate-500 mt-auto">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-2 max-w-7xl mx-auto text-center sm:text-left">
-          <span>Bang Ajiib &copy; 2026 Training CSCI - Indomaret</span>
+          <span>Bang Ajiib &copy; 2026 Training Projap CIF - Indomaret</span>
           {!isAdmin ? (
             <button
               onClick={() => setIsAdminModalOpen(true)}

@@ -41,7 +41,6 @@ import {
   deleteQuestionFromSheet,
   seedSpreadsheetWithDefaultData,
   getAppsScriptUrl,
-  saveAppsScriptUrl,
   getAppsScriptTemplate,
   testAppsScriptConnection,
   pushAllResultsToSheet,
@@ -49,10 +48,6 @@ import {
   generateResultsTsv,
   getSpreadsheetId,
   getSpreadsheetUrl,
-  saveCustomSpreadsheet,
-  resetCustomSpreadsheet,
-  isCustomSpreadsheetConfigured,
-  extractSpreadsheetId,
   testSpreadsheetAccessibility,
   getAdminPassword,
   saveAdminPassword,
@@ -129,7 +124,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (res.success) {
         setConfigFeedback({
           success: true,
-          message: 'Pengaturan Ujian berhasil disimpan ke Server & Cloud Database! Seluruh HP/Laptop peserta yang membuka aplikasi akan otomatis memakai durasi & KKM ini.',
+          message: 'Pengaturan Ujian berhasil disimpan di Server aplikasi ini! Seluruh HP/Laptop peserta yang membuka aplikasi akan otomatis memakai durasi & KKM ini.',
         });
         onUpdateConfig(res.config || formConfig);
       } else {
@@ -233,7 +228,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     pilihanD: '',
     kunciJawaban: 'A',
     bobot: 10,
-    kategori: 'Training Evabul SC',
+    kategori: 'Training Projap CIF',
     penjelasan: '',
   });
 
@@ -247,10 +242,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [seedFeedback, setSeedFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
 
-  // Spreadsheet Dynamic Configuration States
-  const [currentSpreadsheetId, setCurrentSpreadsheetId] = useState<string>(getSpreadsheetId());
-  const [currentSpreadsheetUrl, setCurrentSpreadsheetUrl] = useState<string>(getSpreadsheetUrl());
-  const [spreadsheetInput, setSpreadsheetInput] = useState<string>(getSpreadsheetUrl());
+  // Permanent Spreadsheet States (Locked)
+  const currentSpreadsheetId = getSpreadsheetId();
+  const currentSpreadsheetUrl = getSpreadsheetUrl();
   const [isTestingSpreadsheet, setIsTestingSpreadsheet] = useState<boolean>(false);
   const [spreadsheetFeedback, setSpreadsheetFeedback] = useState<{
     success: boolean;
@@ -258,93 +252,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     sheetsFound?: string[];
     missingSheets?: string[];
   } | null>(null);
-  const [isCustomSheet, setIsCustomSheet] = useState<boolean>(isCustomSpreadsheetConfigured());
-
-  React.useEffect(() => {
-    const latestId = getSpreadsheetId();
-    const latestUrl = getSpreadsheetUrl();
-    if (latestId !== currentSpreadsheetId) {
-      setCurrentSpreadsheetId(latestId);
-      setCurrentSpreadsheetUrl(latestUrl);
-      setSpreadsheetInput(latestUrl);
-      setIsCustomSheet(isCustomSpreadsheetConfigured());
-    }
-  }, [syncStatus.lastSynced, currentSpreadsheetId]);
-
-  const handleSaveSpreadsheet = async () => {
-    if (!spreadsheetInput.trim()) {
-      setSpreadsheetFeedback({
-        success: false,
-        message: 'Masukkan Link atau ID Google Spreadsheet.',
-      });
-      return;
-    }
-
-    const res = saveCustomSpreadsheet(spreadsheetInput);
-    if (!res.success) {
-      setSpreadsheetFeedback({
-        success: false,
-        message: res.message,
-      });
-      return;
-    }
-
-    setCurrentSpreadsheetId(res.id);
-    setCurrentSpreadsheetUrl(res.url);
-    setIsCustomSheet(true);
-
-    // Wait for Cloud Database sync so other devices/Vercel immediately pick up this spreadsheet
-    let cloudSaved = false;
-    if (res.cloudPromise) {
-      try {
-        cloudSaved = await res.cloudPromise;
-      } catch {}
-    }
-
-    // Test access to the new spreadsheet
-    setIsTestingSpreadsheet(true);
-    try {
-      const testRes = await testSpreadsheetAccessibility(res.id);
-      const cloudNote = cloudSaved ? ' Tersimpan ke Cloud untuk seluruh perangkat.' : '';
-      setSpreadsheetFeedback({
-        success: testRes.success,
-        message: `${res.message}${cloudNote} ${testRes.message}`,
-        sheetsFound: testRes.sheetsFound,
-        missingSheets: testRes.missingSheets,
-      });
-    } catch {
-      setSpreadsheetFeedback({
-        success: true,
-        message: 'Spreadsheet baru tersimpan! Menarik data dari spreadsheet baru...',
-      });
-    } finally {
-      setIsTestingSpreadsheet(false);
-    }
-
-    // Trigger sync with the new spreadsheet
-    onSyncWithSheets();
-  };
-
-  const handleResetSpreadsheet = async () => {
-    await resetCustomSpreadsheet();
-    const defId = getSpreadsheetId();
-    const defUrl = getSpreadsheetUrl();
-    setCurrentSpreadsheetId(defId);
-    setCurrentSpreadsheetUrl(defUrl);
-    setSpreadsheetInput(defUrl);
-    setIsCustomSheet(false);
-    setSpreadsheetFeedback({
-      success: true,
-      message: 'Tautan Google Spreadsheet dikembalikan ke default bawaan sistem untuk seluruh perangkat.',
-    });
-    onSyncWithSheets();
-  };
 
   const handleTestSpreadsheetAccess = async () => {
     setIsTestingSpreadsheet(true);
     setSpreadsheetFeedback(null);
     try {
-      const testRes = await testSpreadsheetAccessibility(spreadsheetInput);
+      const testRes = await testSpreadsheetAccessibility(currentSpreadsheetId);
       setSpreadsheetFeedback(testRes);
     } catch (err: any) {
       setSpreadsheetFeedback({
@@ -414,8 +327,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  // Apps Script Web App States
-  const [appsScriptUrlInput, setAppsScriptUrlInput] = useState<string>(getAppsScriptUrl());
+  // Apps Script Web App States (Permanent & Locked)
+  const permanentAppsScriptUrl = getAppsScriptUrl();
   const [isTestingScript, setIsTestingScript] = useState<boolean>(false);
   const [scriptFeedback, setScriptFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [copiedScript, setCopiedScript] = useState<boolean>(false);
@@ -424,28 +337,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [pushFeedback, setPushFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [isSettingHeader, setIsSettingHeader] = useState<boolean>(false);
 
-  const handleSaveAppsScriptUrl = async () => {
-    const cloudSaved = await saveAppsScriptUrl(appsScriptUrlInput);
-    setScriptFeedback({
-      success: true,
-      message: cloudSaved
-        ? 'URL Web App Apps Script berhasil disimpan ke Cloud & berlaku di semua perangkat.'
-        : 'URL Web App Apps Script berhasil disimpan ke sistem.',
-    });
-  };
-
   const handleTestAppsScript = async () => {
-    if (!appsScriptUrlInput.trim()) {
-      setScriptFeedback({
-        success: false,
-        message: 'Silakan masukkan URL Web App Google Apps Script terlebih dahulu.',
-      });
-      return;
-    }
     setIsTestingScript(true);
     setScriptFeedback(null);
     try {
-      const res = await testAppsScriptConnection(appsScriptUrlInput);
+      const res = await testAppsScriptConnection(permanentAppsScriptUrl);
       setScriptFeedback(res);
     } catch (e: any) {
       setScriptFeedback({
@@ -507,7 +403,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + encodeURIComponent(tsv.replace(/\t/g, ','));
     const link = document.createElement('a');
     link.setAttribute('href', csvContent);
-    link.setAttribute('download', `Hasil_Jawaban_CSCI_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `Hasil_Jawaban_Projap_CIF_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -643,7 +539,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div>
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-900 text-slate-100 mb-2">
             <Settings className="w-3.5 h-3.5 text-blue-400" />
-            <span>Dashboard Administrator Training CSCI</span>
+            <span>Dashboard Administrator Training Projap CIF</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
             Manajemen Evaluasi & Bank Soal
@@ -1322,7 +1218,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <span className="font-bold text-slate-900">Domain Website Anda Saat Ini:</span>
                       <div className="flex items-center gap-1.5">
                         <code className="px-2 py-0.5 bg-blue-50 text-blue-800 font-mono font-bold rounded border border-blue-200">
-                          {typeof window !== 'undefined' ? window.location.hostname : 'evabul-sc.app'}
+                          {typeof window !== 'undefined' ? window.location.hostname : 'projap-cif.app'}
                         </code>
                         <button
                           type="button"
@@ -1366,7 +1262,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <li>
                         Tempel domain{' '}
                         <span className="font-mono font-bold text-slate-900">
-                          {typeof window !== 'undefined' ? window.location.hostname : 'evabul-sc.app'}
+                          {typeof window !== 'undefined' ? window.location.hostname : 'projap-cif.app'}
                         </span>
                       </li>
                       <li>
@@ -1375,81 +1271,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </ol>
 
                     <div className="mt-2.5 p-2.5 bg-emerald-50 text-emerald-800 rounded-lg border border-emerald-200 text-[11px] leading-relaxed">
-                      💡 <strong>Catatan:</strong> Sinkronisasi 5.011 peserta, bank soal, pengerjaan ujian peserta, dan rekap hasil nilai <strong>tetap berfungsi normal</strong> tanpa harus menghubungkan akun Google.
+                      💡 <strong>Catatan:</strong> Sinkronisasi peserta, bank soal, pengerjaan ujian peserta, dan rekap hasil nilai <strong>tetap berfungsi normal</strong> tanpa harus menghubungkan akun Google.
                     </div>
                   </div>
                 )}
               </div>
             )}
 
-            {/* GANTI LINK SPREADSHEET (PENGGANTIAN SPREADSHEET BARU) */}
+            {/* LINK SPREADSHEET PERMANEN (TERKUNCI KHUSUS APLIKASI INI) */}
             <div className="bg-white rounded-xl p-5 border-2 border-blue-200 shadow-xs mb-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2">
                   <FileSpreadsheet className="w-5 h-5 text-blue-600 shrink-0" />
                   <div>
                     <h4 className="text-sm font-bold text-slate-900">
-                      Ganti Link Google Spreadsheet
+                      Link Google Spreadsheet Permanen
                     </h4>
                     <p className="text-xs text-slate-500">
-                      Ganti ke file spreadsheet baru kapan saja tanpa perlu deploy ulang kode.
+                      Aplikasi ini dikunci hanya membaca dan menulis ke spreadsheet khusus Training Projap CIF.
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  {isCustomSheet ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800 border border-blue-300">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
-                      Spreadsheet Baru Aktif
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-300">
-                      Spreadsheet Bawaan (Default)
-                    </span>
-                  )}
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                    <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                    Link Permanen (Terkunci)
+                  </span>
                 </div>
               </div>
 
               <div className="space-y-2">
                 <label className="text-xs font-bold text-slate-800 flex flex-wrap items-center justify-between gap-1">
-                  <span>Tempel Link Lengkap atau ID Google Spreadsheet Baru:</span>
+                  <span>URL Google Spreadsheet Aktif:</span>
                   <span className="text-[11px] font-normal text-slate-500 font-mono">
-                    ID Terdeteksi: <strong className="text-slate-800">{extractSpreadsheetId(spreadsheetInput) || '-'}</strong>
+                    ID Terpasang: <strong className="text-slate-800">{currentSpreadsheetId}</strong>
                   </span>
                 </label>
                 <div className="flex flex-col sm:flex-row items-stretch gap-2">
                   <input
                     type="text"
-                    value={spreadsheetInput}
-                    onChange={(e) => setSpreadsheetInput(e.target.value)}
-                    placeholder="https://docs.google.com/spreadsheets/d/.../edit"
-                    className="flex-1 px-3.5 py-2.5 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono bg-white text-slate-900 shadow-2xs"
+                    value={currentSpreadsheetUrl}
+                    readOnly
+                    className="flex-1 px-3.5 py-2.5 text-xs border border-slate-300 rounded-lg font-mono bg-slate-50 text-slate-700 shadow-2xs select-all"
                   />
-                  <button
-                    onClick={handleSaveSpreadsheet}
-                    className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-1.5 shadow-xs"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Simpan &amp; Terapkan</span>
-                  </button>
                   <button
                     onClick={handleTestSpreadsheetAccess}
                     disabled={isTestingSpreadsheet}
-                    className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-1.5"
+                    className="px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-1.5"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isTestingSpreadsheet ? 'animate-spin' : ''}`} />
                     <span>{isTestingSpreadsheet ? 'Menguji...' : 'Uji Akses'}</span>
                   </button>
-                  {isCustomSheet && (
-                    <button
-                      onClick={handleResetSpreadsheet}
-                      className="px-3 py-2.5 bg-slate-50 hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
-                      title="Kembalikan ke spreadsheet bawaan"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 inline mr-1" />
-                      <span>Reset Default</span>
-                    </button>
-                  )}
                 </div>
 
                 {spreadsheetFeedback && (
@@ -1676,17 +1548,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <div>
-                    {appsScriptUrlInput.trim() ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Webhook Aktif
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-300">
-                        <AlertCircle className="w-3.5 h-3.5" />
-                        Belum Terpasang
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      <Lock className="w-3.5 h-3.5" />
+                      Webhook Permanen Aktif
+                    </span>
                   </div>
                 </div>
 
@@ -1725,25 +1590,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </ol>
                 </div>
 
-                {/* Form Input Webhook URL */}
+                {/* Form URL Webhook Permanen */}
                 <div className="space-y-2">
                   <label className="text-xs font-bold text-slate-800 block">
-                    URL Aplikasi Web Apps Script:
+                    URL Aplikasi Web Apps Script (Permanen &amp; Terkunci):
                   </label>
                   <div className="flex flex-col sm:flex-row items-stretch gap-2">
                     <input
                       type="url"
-                      value={appsScriptUrlInput}
-                      onChange={(e) => setAppsScriptUrlInput(e.target.value)}
-                      placeholder="https://script.google.com/macros/s/.../exec"
-                      className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono bg-white"
+                      value={permanentAppsScriptUrl}
+                      readOnly
+                      className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono bg-slate-100 text-slate-700 select-all"
                     />
-                    <button
-                      onClick={handleSaveAppsScriptUrl}
-                      className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      Simpan URL
-                    </button>
                     <button
                       onClick={handleTestAppsScript}
                       disabled={isTestingScript}
@@ -1886,7 +1744,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </p>
             </div>
             <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
-              Sinkron Real-Time Cloud
+              Sinkron Server Lokal
             </span>
           </div>
 
@@ -1914,7 +1772,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </label>
               <input
                 type="text"
-                value={formConfig.judulUjian || 'Training CSCI H7'}
+                value={formConfig.judulUjian || 'Training Projap CIF H7'}
                 onChange={(e) => setFormConfig({ ...formConfig, judulUjian: e.target.value })}
                 className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
@@ -2420,7 +2278,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <p>
                 Saat ini terdapat <strong className="text-slate-900">{results.length} data nilai pengerjaan</strong> tersimpan di aplikasi.
               </p>
-              {appsScriptUrlInput.trim() ? (
+              {permanentAppsScriptUrl.trim() ? (
                 <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] flex items-start gap-2">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                   <span>

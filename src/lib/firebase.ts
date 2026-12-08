@@ -12,7 +12,7 @@ provider.setCustomParameters({
   prompt: 'select_account',
 });
 
-const TOKEN_KEY = 'stm_google_sheets_access_token';
+const TOKEN_KEY = 'projap_cif_google_sheets_access_token';
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = (() => {

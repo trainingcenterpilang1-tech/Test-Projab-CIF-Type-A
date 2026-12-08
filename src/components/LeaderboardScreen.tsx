@@ -74,7 +74,7 @@ export const LeaderboardScreen: React.FC<LeaderboardScreenProps> = ({
         <div>
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 mb-2">
             <Trophy className="w-3.5 h-3.5 text-amber-600" />
-            <span>Papan Juara Training CSCI</span>
+            <span>Papan Juara Training Projap CIF</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
             Klasemen & Peringkat Juara 1 - 3
@@ -131,7 +131,7 @@ export const LeaderboardScreen: React.FC<LeaderboardScreenProps> = ({
             Podium Juara 1, 2, dan 3
           </h2>
           <p className="text-xs text-slate-500">
-            Peserta terbaik Training CSCI
+            Peserta terbaik Training Projap CIF
           </p>
         </div>
 
