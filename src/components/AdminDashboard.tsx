@@ -24,7 +24,6 @@ import {
   Check,
   RotateCcw,
   Send,
-  Download,
   Code,
   HelpCircle,
   ShieldCheck,
@@ -44,8 +43,6 @@ import {
   getAppsScriptTemplate,
   testAppsScriptConnection,
   pushAllResultsToSheet,
-  setupHasilJawabanHeader,
-  generateResultsTsv,
   getSpreadsheetId,
   getSpreadsheetUrl,
   testSpreadsheetAccessibility,
@@ -59,12 +56,6 @@ import {
   saveServerExamConfig,
 } from '../lib/sheetsService';
 import { FIREBASE_PROJECT_ID } from '../lib/firebase';
-import {
-  getCustomGFormUrl,
-  getActiveGFormSchema,
-  saveServerGFormUrl,
-  resetServerGFormUrl,
-} from '../lib/gformService';
 
 interface AdminDashboardProps {
   participants: Participant[];
@@ -88,9 +79,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   questions,
   results,
   config,
-  gformUrl,
-  gformSchema,
-  onUpdateGFormUrl,
   onUpdateConfig,
   onUpdateQuestions,
   syncStatus,
@@ -321,87 +309,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-
-
-  // Google Form Dynamic Configuration State
-  const [gformInput, setGformInput] = useState<string>(gformUrl || getCustomGFormUrl());
-  const [isGFormDirty, setIsGFormDirty] = useState<boolean>(false);
-  const [isSavingGForm, setIsSavingGForm] = useState<boolean>(false);
-  const [gformFeedback, setGformFeedback] = useState<{
-    success: boolean;
-    message: string;
-    needsAppsScriptUpdate?: boolean;
-  } | null>(null);
-
-  React.useEffect(() => {
-    if (gformUrl && !isGFormDirty) {
-      setGformInput(gformUrl);
-    }
-  }, [gformUrl, isGFormDirty]);
-
-  const activeGFormSchema = gformSchema || getActiveGFormSchema(gformInput);
-  const mappedQuestionCount = Object.keys(activeGFormSchema?.questions || {}).length;
-
-  const handleSaveGForm = async () => {
-    setIsSavingGForm(true);
-    setGformFeedback(null);
-    try {
-      const res = await saveServerGFormUrl(gformInput);
-      setGformFeedback({
-        success: res.success,
-        message: res.message,
-        needsAppsScriptUpdate: Boolean(res.needsAppsScriptUpdate),
-      });
-      if (res.success) {
-        if (res.syncedToSpreadsheet) {
-          setSupportsCloudScript(true);
-        }
-        setGformInput(res.url);
-        setIsGFormDirty(false);
-        onUpdateGFormUrl?.(res.url, res.schema);
-        if (!res.needsAppsScriptUpdate) {
-          setTimeout(() => setGformFeedback(null), 6000);
-        }
-      }
-    } catch (err: any) {
-      setGformFeedback({
-        success: false,
-        message: err?.message || 'Gagal menyimpan Link Google Form ke Cloud.',
-      });
-    } finally {
-      setIsSavingGForm(false);
-    }
-  };
-
-  const handleResetGForm = async () => {
-    if (confirm('Kembalikan Link GForm ke tautan bawaan sistem untuk seluruh peserta?')) {
-      setIsSavingGForm(true);
-      setGformFeedback(null);
-      try {
-        const res = await resetServerGFormUrl();
-        setGformInput(res.url);
-        setIsGFormDirty(false);
-        onUpdateGFormUrl?.(res.url, res.schema);
-        setGformFeedback({
-          success: true,
-          message: res.message,
-          needsAppsScriptUpdate: Boolean(res.needsAppsScriptUpdate),
-        });
-      } finally {
-        setIsSavingGForm(false);
-      }
-    }
-  };
-
   // Apps Script Web App States (Permanent & Locked)
   const permanentAppsScriptUrl = getAppsScriptUrl();
   const [isTestingScript, setIsTestingScript] = useState<boolean>(false);
   const [scriptFeedback, setScriptFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [copiedScript, setCopiedScript] = useState<boolean>(false);
-  const [copiedTsv, setCopiedTsv] = useState<boolean>(false);
   const [isPushingResults, setIsPushingResults] = useState<boolean>(false);
   const [pushFeedback, setPushFeedback] = useState<{ success: boolean; message: string } | null>(null);
-  const [isSettingHeader, setIsSettingHeader] = useState<boolean>(false);
 
   const handleTestAppsScript = async () => {
     setIsTestingScript(true);
@@ -435,44 +349,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleSetupHeader = async () => {
-    setIsSettingHeader(true);
-    setPushFeedback(null);
-    try {
-      const res = await setupHasilJawabanHeader();
-      setPushFeedback(res);
-    } catch (e: any) {
-      setPushFeedback({
-        success: false,
-        message: e.message || 'Gagal memasang baris header.',
-      });
-    } finally {
-      setIsSettingHeader(false);
-    }
-  };
-
   const handleCopyAppsScript = () => {
     navigator.clipboard.writeText(getAppsScriptTemplate());
     setCopiedScript(true);
     setTimeout(() => setCopiedScript(false), 3000);
-  };
-
-  const handleCopyTsv = () => {
-    const tsv = generateResultsTsv(results);
-    navigator.clipboard.writeText(tsv);
-    setCopiedTsv(true);
-    setTimeout(() => setCopiedTsv(false), 3000);
-  };
-
-  const handleDownloadCsv = () => {
-    const tsv = generateResultsTsv(results);
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + encodeURIComponent(tsv.replace(/\t/g, ','));
-    const link = document.createElement('a');
-    link.setAttribute('href', csvContent);
-    link.setAttribute('download', `Hasil_Jawaban_Projap_CIF_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
   };
 
   // Metrics calculation
@@ -1458,129 +1338,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* GANTI LINK GOOGLE FORM (GFORM CONFIGURATION) */}
-            <div className="bg-white rounded-xl p-5 border-2 border-indigo-200 shadow-xs mb-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <ExternalLink className="w-5 h-5 text-indigo-600 shrink-0" />
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900">
-                      Konfigurasi Link Google Form (GForm)
-                    </h4>
-                    <p className="text-xs text-slate-500">
-                      Ubah URL Google Form tujuan pengiriman jawaban ujian peserta jika link form berubah.
-                    </p>
-                  </div>
-                </div>
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-indigo-600" />
-                  Aktif & Terintegrasi Otomatis
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-800 flex flex-wrap items-center justify-between gap-1">
-                  <span>Tempel Link Lengkap Google Form Baru (/viewform):</span>
-                  <a
-                    href={gformInput}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-blue-600 hover:underline text-[11px] font-mono font-semibold"
-                  >
-                    Buka GForm Aktif ↗
-                  </a>
-                </label>
-                <div className="flex flex-col sm:flex-row items-stretch gap-2">
-                  <input
-                    type="text"
-                    value={gformInput}
-                    onChange={(e) => {
-                      setGformInput(e.target.value);
-                      setIsGFormDirty(true);
-                    }}
-                    placeholder="https://docs.google.com/forms/d/e/.../viewform"
-                    className="flex-1 px-3.5 py-2.5 text-xs border border-slate-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-indigo-500 font-mono bg-white text-slate-900 shadow-2xs"
-                  />
-                  <button
-                    onClick={handleSaveGForm}
-                    disabled={isSavingGForm}
-                    className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-1.5 shadow-xs"
-                  >
-                    {isSavingGForm ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5" />
-                    )}
-                    <span>{isSavingGForm ? 'Menyimpan...' : 'Simpan Link GForm'}</span>
-                  </button>
-                  <button
-                    onClick={handleResetGForm}
-                    disabled={isSavingGForm}
-                    className="px-3 py-2.5 bg-slate-50 hover:bg-rose-50 disabled:opacity-50 text-slate-600 hover:text-rose-700 border border-slate-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
-                    title="Kembalikan ke Link GForm bawaan"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5 inline mr-1" />
-                    <span>Reset Default</span>
-                  </button>
-                </div>
-
-                {gformFeedback && (
-                  <div
-                    className={`mt-2 p-3 rounded-lg text-xs space-y-2 ${
-                      !gformFeedback.success
-                        ? 'bg-rose-50 text-rose-800 border border-rose-200'
-                        : gformFeedback.needsAppsScriptUpdate
-                        ? 'bg-amber-50 text-amber-900 border border-amber-300'
-                        : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2">
-                      {!gformFeedback.success ? (
-                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                      ) : gformFeedback.needsAppsScriptUpdate ? (
-                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      ) : (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                      )}
-                      <span className="font-semibold leading-relaxed">{gformFeedback.message}</span>
-                    </div>
-                    {gformFeedback.needsAppsScriptUpdate && (
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={handleCopyAppsScript}
-                          className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                        >
-                          {copiedScript ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedScript ? 'Kode Apps Script v2.0 Disalin!' : 'Salin Kode Apps Script v2.0'}</span>
-                        </button>
-                        {!syncStatus.isConnected && (
-                          <button
-                            type="button"
-                            onClick={onConnectGoogle}
-                            className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-[11px] font-bold cursor-pointer"
-                          >
-                            Atau Hubungkan Akun Google Sekarang
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {activeGFormSchema && mappedQuestionCount > 0 && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-100 text-[11px] text-indigo-900 flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium truncate">
-                      Struktur Form Terdeteksi: <strong>{activeGFormSchema.title || 'Google Form'}</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-white border border-indigo-200 font-bold text-indigo-700 shrink-0">
-                      {mappedQuestionCount} Soal Terpetakan
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-
             {/* Action Buttons */}
             <div className="flex flex-wrap items-center gap-3">
               {!syncStatus.isConnected && (
@@ -1726,78 +1483,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   )}
                 </div>
-              </div>
-            </div>
-
-            {/* SINKRONISASI & EKSPOR HASIL JAWABAN (BATCH PUSH & DOWNLOAD) */}
-            <div className="mt-6 pt-5 border-t border-slate-200">
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                      <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                      <span>Kelola &amp; Kirim Data ke Sheet Hasil_Jawaban</span>
-                    </h4>
-                    <p className="text-xs text-slate-500">
-                      Total <strong>{results.length}</strong> peserta telah menyelesaikan ujian dan nilainya tersimpan di sistem.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    onClick={handlePushAllResults}
-                    disabled={isPushingResults || results.length === 0}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Send className={`w-3.5 h-3.5 ${isPushingResults ? 'animate-spin' : ''}`} />
-                    <span>{isPushingResults ? 'Sedang Mengirim...' : `Kirim ${results.length} Data ke Sheet Hasil_Jawaban`}</span>
-                  </button>
-
-                  <button
-                    onClick={handleSetupHeader}
-                    disabled={isSettingHeader}
-                    className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Sliders className={`w-3.5 h-3.5 ${isSettingHeader ? 'animate-spin' : ''}`} />
-                    <span>Pasang / Perbarui Header Kolom Hasil_Jawaban (A1:AQ1 - Soal 1 s/d 30)</span>
-                  </button>
-
-                  <button
-                    onClick={handleCopyTsv}
-                    disabled={results.length === 0}
-                    className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {copiedTsv ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedTsv ? 'Data Berhasil Disalin!' : 'Salin Data untuk Paste ke Spreadsheet (Ctrl+V)'}</span>
-                  </button>
-
-                  <button
-                    onClick={handleDownloadCsv}
-                    disabled={results.length === 0}
-                    className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download CSV</span>
-                  </button>
-                </div>
-
-                {pushFeedback && (
-                  <div
-                    className={`mt-3.5 p-3 rounded-lg text-xs flex items-center gap-2 ${
-                      pushFeedback.success
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-rose-50 text-rose-800 border border-rose-200'
-                    }`}
-                  >
-                    {pushFeedback.success ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    ) : (
-                      <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    )}
-                    <span>{pushFeedback.message}</span>
-                  </div>
-                )}
               </div>
             </div>
 

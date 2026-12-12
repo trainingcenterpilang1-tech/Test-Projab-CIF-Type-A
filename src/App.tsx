@@ -33,7 +33,6 @@ import {
   clearCachedResults,
   clearAllResultsFromSheet,
   deleteSingleResultFromSheet,
-  getRunningDatePasswords,
   syncServerSpreadsheetConfig,
   SYNC_EVENT_NAME,
 } from './lib/sheetsService';
@@ -351,13 +350,11 @@ export default function App() {
     });
     if (result.isAutoSubmittedCheating) {
       showToast(
-        `Ujian dihentikan otomatis oleh Sistem Anti-Kecurangan! Nilai Anda: ${result.skor}`,
+        'Ujian dihentikan otomatis oleh Sistem Anti-Kecurangan dan jawaban telah dikirim.',
         'error'
       );
-    } else if (deliveredToSheet) {
-      showToast('Jawaban Anda berhasil masuk ke sheet Hasil_Jawaban Google Spreadsheet!', 'success');
     } else {
-      showToast(`Jawaban Anda berhasil disimpan! Skor: ${result.skor}`, 'success');
+      showToast('Pengerjaan ujian Anda berhasil dikirim!', 'success');
     }
   };
 

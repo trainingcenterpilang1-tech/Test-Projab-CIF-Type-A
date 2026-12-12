@@ -79,45 +79,52 @@ export const verifyAdminPassword = (inputPass: string): boolean => {
 };
 
 /**
- * Password tanggal berjalan:
- * Format: tahun, bulan, tanggal (misal: 20260926)
- * Otomatis berubah setiap hari mengikuti tanggal berjalan.
+ * Helper: Format tanggal & waktu dalam zona waktu WIB (Asia/Jakarta, UTC+7)
  */
-export const getRunningDatePasswords = (date: Date = new Date()): {
-  primary: string;
-  formatted: string;
-  accepted: string[];
-} => {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
+export function formatWibTimestamp(date: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const map: Record<string, string> = {};
+    parts.forEach((p) => {
+      map[p.type] = p.value;
+    });
+    const hour = map.hour === '24' ? '00' : map.hour;
+    return `${map.year}-${map.month}-${map.day} ${hour}:${map.minute}:${map.second}`;
+  } catch {
+    const wibMs = date.getTime() + 7 * 60 * 60 * 1000;
+    return new Date(wibMs).toISOString().replace('T', ' ').substring(0, 19);
+  }
+}
 
-  const p1 = `${y}${m}${d}`; // e.g. "20260926"
-  const p2 = `${y}-${m}-${d}`; // e.g. "2026-09-26"
-  const p3 = `${y}/${m}/${d}`; // e.g. "2026/09/26"
-
-  // Also include UTC variant if local timezone crosses midnight
-  const uy = date.getUTCFullYear();
-  const um = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const ud = String(date.getUTCDate()).padStart(2, '0');
-  const u1 = `${uy}${um}${ud}`;
-  const u2 = `${uy}-${um}-${ud}`;
-
-  const accepted = Array.from(new Set([p1, p2, p3, u1, u2]));
-
-  return {
-    primary: p1,
-    formatted: `${y}-${m}-${d}`,
-    accepted,
-  };
-};
-
-export const verifyDailyDatePassword = (inputPass: string): boolean => {
-  const clean = inputPass.trim().replace(/\s+/g, '');
-  if (!clean) return false;
-  const { accepted } = getRunningDatePasswords();
-  return accepted.includes(clean);
-};
+export function formatWibTime(date: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const map: Record<string, string> = {};
+    parts.forEach((p) => {
+      map[p.type] = p.value;
+    });
+    const hour = map.hour === '24' ? '00' : map.hour;
+    return `${hour}:${map.minute}:${map.second}`;
+  } catch {
+    const wibMs = date.getTime() + 7 * 60 * 60 * 1000;
+    return new Date(wibMs).toISOString().substring(11, 19);
+  }
+}
 
 export const extractSpreadsheetId = (input: string): string => {
   const trimmed = input.trim();
@@ -566,7 +573,7 @@ function doPost(e) {
       var addPSheet = ss.getSheetByName("Data_Peserta");
       if (!addPSheet) {
         addPSheet = ss.insertSheet("Data_Peserta");
-        addPSheet.getRange(1, 1, 1, 7).setValues([["NIK", "NAMA", "KODE_TOKO", "NAMA_TOKO", "NOMOR_WA", "EMAIL_PINTAR", "PASSWORD_PINTAR"]]);
+        addPSheet.getRange(1, 1, 1, 8).setValues([["NIK", "NAMA", "KODE_TOKO", "NAMA_TOKO", "NOMOR_WA", "EMAIL_PINTAR", "PASSWORD_PINTAR", "PASSWORD"]]);
       }
       var np = data.participant;
       addPSheet.appendRow([
@@ -576,7 +583,8 @@ function doPost(e) {
         np.namaToko || np.toko || "Indomaret",
         np.nomorWa || "",
         np.emailPintar || "",
-        np.passwordPintar || ""
+        np.passwordPintar || "",
+        np.password || ""
       ]);
       return ContentService.createTextOutput(JSON.stringify({
         status: "success",
@@ -753,7 +761,7 @@ function doPost(e) {
           } else if (h.indexOf("durasi") > -1) {
             mappedRow.push(r.durasiFormatted || "");
           } else if (h.indexOf("time") > -1 || h.indexOf("tanggal") > -1 || h.indexOf("waktu") === 0) {
-            mappedRow.push(r.timestamp || new Date().toLocaleString("id-ID"));
+            mappedRow.push(r.timestamp || Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss"));
           } else if (h === "nip" || h === "nik") {
             mappedRow.push(r.nik);
           } else if (h.indexOf("nama peserta") > -1 || h === "nama") {
@@ -792,7 +800,7 @@ function doPost(e) {
       }
 
       return [
-        r.timestamp || new Date().toLocaleString("id-ID"),
+        r.timestamp || Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss"),
         r.nik,
         r.nama,
         kodeToko,
@@ -1741,7 +1749,7 @@ function setLocalPintarCache(nik: string, emailPintar: string, passwordPintar: s
   } catch {}
 }
 
-function parseDataPesertaGvizTable(table: any, todayPass: string): Participant[] {
+function parseDataPesertaGvizTable(table: any): Participant[] {
   const rows = Array.isArray(table?.rows) ? table.rows : [];
   const colLabels = (table?.cols || []).map((c: any) =>
     String(c?.label || '').toUpperCase().trim().replace(/\s+/g, '_')
@@ -1795,7 +1803,8 @@ function parseDataPesertaGvizTable(table: any, todayPass: string): Participant[]
   const kodeTokoIdx = findOptionalCol(['KODE_TOKO', 'KODETOKO', 'KD_TOKO'], 2);
   const namaTokoIdx = findOptionalCol(['NAMA_TOKO', 'NAMATOKO', 'TOKO'], 3);
   const jabatanIdx = findOptionalCol(['JABATAN', 'POSISI', 'ROLE'], -1);
-  const passwordIdx = findOptionalCol(['PASSWORD', 'KATA_SANDI'], -1);
+  // Password login peserta diambil langsung dari sheet Data_Peserta kolom H (index 7)
+  const passwordIdx = 7;
   const waIdx = findOptionalCol(['NOMOR_WA', 'NO_WA', 'WA', 'NOMORWA', 'NO_HP', 'HP', 'WHATSAPP'], 4);
   const emailIdx = findOptionalCol(['EMAIL_PINTAR', 'EMAILPINTAR', 'EMAIL'], 5);
   const passIdx = findOptionalCol(['PASSWORD_PINTAR', 'PASSWORDPINTAR'], 6);
@@ -1814,7 +1823,7 @@ function parseDataPesertaGvizTable(table: any, todayPass: string): Participant[]
     const kodeToko = kodeTokoIdx !== -1 ? getCellStr(c[kodeTokoIdx]) : '';
     const namaToko = namaTokoIdx !== -1 ? getCellStr(c[namaTokoIdx]) : '';
     const sheetJabatan = jabatanIdx !== -1 ? getCellStr(c[jabatanIdx]) : '';
-    const sheetLoginPass = passwordIdx !== -1 ? getCellStr(c[passwordIdx]) : '';
+    const sheetLoginPass = getCellStr(c[passwordIdx]);
     const nomorWa = waIdx !== -1 ? getCellStr(c[waIdx]) : '';
     const sheetEmail = emailIdx !== -1 ? getCellStr(c[emailIdx]) : '';
     const sheetPass = passIdx !== -1 ? getCellStr(c[passIdx]) : '';
@@ -1823,7 +1832,7 @@ function parseDataPesertaGvizTable(table: any, todayPass: string): Participant[]
     list.push({
       nik,
       nama,
-      password: sheetLoginPass || todayPass,
+      password: sheetLoginPass,
       kodeToko,
       namaToko,
       toko: kodeToko && namaToko ? `${kodeToko} - ${namaToko}` : (namaToko || kodeToko || ''),
@@ -1840,9 +1849,8 @@ function parseDataPesertaGvizTable(table: any, todayPass: string): Participant[]
 }
 
 // 1. Fetch Data_Peserta directly from the active Google Sheet configured in Admin
-//    Columns: NIK, NAMA, KODE_TOKO, NAMA_TOKO, NOMOR_WA, EMAIL_PINTAR, PASSWORD_PINTAR
+//    Columns: A:NIK, B:NAMA, C:KODE_TOKO, D:NAMA_TOKO, E:NOMOR_WA, F:EMAIL_PINTAR, G:PASSWORD_PINTAR, H:PASSWORD
 export async function fetchDataPesertaFromSheet(): Promise<Participant[]> {
-  const todayPass = getRunningDatePasswords().primary;
   const activeSpreadsheetId = getSpreadsheetId();
 
   // Attempt 1: Public GViz fetch directly from active Admin-configured spreadsheet
@@ -1856,7 +1864,7 @@ export async function fetchDataPesertaFromSheet(): Promise<Participant[]> {
       if (match) {
         const parsed = JSON.parse(match[1]);
         if (parsed.status !== 'error' && parsed.table) {
-          const list = parseDataPesertaGvizTable(parsed.table, todayPass);
+          const list = parseDataPesertaGvizTable(parsed.table);
           if (list.length > 0) {
             saveCachedDataPeserta(list);
             saveCachedDataLogin(list);
@@ -1887,7 +1895,7 @@ export async function fetchDataPesertaFromSheet(): Promise<Participant[]> {
           return {
             nik,
             nama: String(r.nama || '').trim(),
-            password: String(r.password || '').trim() || todayPass,
+            password: String(r.password || '').trim(),
             kodeToko,
             namaToko,
             toko: kodeToko && namaToko ? `${kodeToko} - ${namaToko}` : (namaToko || kodeToko || ''),
@@ -1932,7 +1940,8 @@ export async function fetchDataPesertaFromSheet(): Promise<Participant[]> {
       const kodeIdx = findOptionalCol(['KODE_TOKO', 'KODETOKO', 'KD_TOKO'], -1);
       const tokoIdx = findOptionalCol(['NAMA_TOKO', 'NAMATOKO', 'TOKO'], -1);
       const jabatanIdx = findOptionalCol(['JABATAN', 'POSISI', 'ROLE'], -1);
-      const passwordIdx = findOptionalCol(['PASSWORD', 'KATA_SANDI'], -1);
+      // Password login peserta diambil langsung dari sheet Data_Peserta kolom H (index 7)
+      const passwordIdx = 7;
       const waIdx = findOptionalCol(['NOMOR_WA', 'NO_WA', 'WA', 'NOMORWA', 'NO_HP', 'HP', 'WHATSAPP'], -1);
       const emailIdx = findOptionalCol(['EMAIL_PINTAR', 'EMAILPINTAR', 'EMAIL'], -1);
       const passIdx = findOptionalCol(['PASSWORD_PINTAR', 'PASSWORDPINTAR'], -1);
@@ -1947,14 +1956,14 @@ export async function fetchDataPesertaFromSheet(): Promise<Participant[]> {
         const kodeToko = kodeIdx !== -1 ? String(row[kodeIdx] || '').trim() : '';
         const namaToko = tokoIdx !== -1 ? String(row[tokoIdx] || '').trim() : '';
         const sheetJabatan = jabatanIdx !== -1 ? String(row[jabatanIdx] || '').trim() : '';
-        const sheetLoginPass = passwordIdx !== -1 ? String(row[passwordIdx] || '').trim() : '';
+        const sheetLoginPass = String(row[passwordIdx] || '').trim();
         const nomorWa = waIdx !== -1 ? String(row[waIdx] || '').trim() : '';
         const emailPintar = (emailIdx !== -1 ? String(row[emailIdx] || '').trim() : '') || localPintar[nik]?.emailPintar || '';
         const passwordPintar = (passIdx !== -1 ? String(row[passIdx] || '').trim() : '') || localPintar[nik]?.passwordPintar || '';
         list.push({
           nik,
           nama,
-          password: sheetLoginPass || todayPass,
+          password: sheetLoginPass,
           kodeToko,
           namaToko,
           toko: kodeToko && namaToko ? `${kodeToko} - ${namaToko}` : (namaToko || kodeToko || ''),
@@ -2190,9 +2199,9 @@ export async function addParticipantToSheet(p: Participant): Promise<boolean> {
   try {
     // Fallback to OAuth Sheets API v4
     const pesertaBody = {
-      values: [[p.nik, p.nama, p.kodeToko || 'TC', p.namaToko || p.toko || 'Indomaret', p.nomorWa || '', p.emailPintar || '', p.passwordPintar || '']],
+      values: [[p.nik, p.nama, p.kodeToko || 'TC', p.namaToko || p.toko || 'Indomaret', p.nomorWa || '', p.emailPintar || '', p.passwordPintar || '', p.password || '']],
     };
-    await fetchWithAuth(`${getBaseUrl()}/values/Data_Peserta!A:G:append?valueInputOption=USER_ENTERED`, {
+    await fetchWithAuth(`${getBaseUrl()}/values/Data_Peserta!A:H:append?valueInputOption=USER_ENTERED`, {
       method: 'POST',
       body: JSON.stringify(pesertaBody),
     });
@@ -2212,7 +2221,7 @@ export async function fetchParticipantsFromSheet(): Promise<Participant[]> {
       fetchDataLoginFromSheet(),
     ]);
 
-    // Merge by NIK: profiles from Data_Peserta + passwords from Data_Login
+    // Merge by NIK: profiles & Column H password from Data_Peserta
     const map = new Map<string, Participant>();
     pesertaList.forEach((p) => {
       map.set(p.nik, { ...p });
@@ -2221,10 +2230,10 @@ export async function fetchParticipantsFromSheet(): Promise<Participant[]> {
     loginList.forEach((l) => {
       const existing = map.get(l.nik);
       if (existing) {
-        existing.password = getRunningDatePasswords().primary;
+        if (!existing.password && l.password) existing.password = l.password;
         if (!existing.nama && l.nama) existing.nama = l.nama;
       } else {
-        map.set(l.nik, { ...l, password: getRunningDatePasswords().primary });
+        map.set(l.nik, { ...l });
       }
     });
 
@@ -2371,7 +2380,7 @@ export async function fetchResultsFromSheet(): Promise<ExamResult[]> {
         const c = gvizRes.rows[i]?.c || [];
         const timestamp = c[0]?.f
           ? String(c[0].f).trim()
-          : (c[0]?.v !== undefined && c[0]?.v !== null ? String(c[0].v).trim() : new Date().toISOString());
+          : (c[0]?.v !== undefined && c[0]?.v !== null ? String(c[0].v).trim() : formatWibTimestamp());
         const nik = c[1]?.f ? String(c[1].f).trim() : (c[1]?.v !== undefined && c[1]?.v !== null ? String(c[1].v).trim() : '');
         const nama = c[2]?.v !== undefined && c[2]?.v !== null ? String(c[2].v).trim() : '';
 
@@ -2630,7 +2639,7 @@ export async function fetchResultsFromSheet(): Promise<ExamResult[]> {
 
           results.push({
             id: `sheet-${i}`,
-            timestamp: String(row[tsIdx !== -1 ? tsIdx : 0] || new Date().toISOString()).trim(),
+            timestamp: String(row[tsIdx !== -1 ? tsIdx : 0] || formatWibTimestamp()).trim(),
             nik,
             nama,
             kodeToko,
@@ -3020,7 +3029,7 @@ export async function testAppsScriptConnection(_url?: string): Promise<{ success
   // 2. Direct client fallback test
   try {
     const testRow: ExamResult = {
-      timestamp: new Date().toLocaleString('id-ID'),
+      timestamp: formatWibTimestamp(),
       nik: 'TEST-CIF',
       nama: 'UJI COBA KONEKSI SISTEM TRAINING PROJAP CIF',
       toko: 'TEST',

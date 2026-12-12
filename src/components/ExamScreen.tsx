@@ -15,8 +15,8 @@ import {
   Lock,
 } from 'lucide-react';
 import { Participant, Question, ExamConfig, ExamResult, GFormSchema } from '../types';
-import { submitResultToSheet } from '../lib/sheetsService';
-import { submitToGoogleForm, getPrefilledGFormUrl } from '../lib/gformService';
+import { submitResultToSheet, formatWibTimestamp, formatWibTime } from '../lib/sheetsService';
+import { getPrefilledGFormUrl } from '../lib/gformService';
 import { RichOptionContent, RichQuestionContent } from './RichMediaContent';
 
 interface ExamScreenProps {
@@ -46,7 +46,13 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
   const [showIncompleteModal, setShowIncompleteModal] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Anti-cheating detection state & overlay
+  // Anti-cheating detection state, warning counter (2x warning -> 3rd auto-submit), & overlay
+  const [cheatingWarningsCount, setCheatingWarningsCount] = useState<number>(0);
+  const [cheatingWarningModal, setCheatingWarningModal] = useState<{
+    active: boolean;
+    count: number;
+    reason: string;
+  }>({ active: false, count: 0, reason: '' });
   const [cheatingOverlay, setCheatingOverlay] = useState<{
     active: boolean;
     reason: string;
@@ -101,6 +107,10 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
         setOrderedQuestions(resolvedOrder);
         questionOrderIdsRef.current = resolvedOrder.map((q) => q.id);
 
+        if (typeof parsed.cheatingWarnings === 'number') {
+          violationCountRef.current = parsed.cheatingWarnings;
+          setCheatingWarningsCount(parsed.cheatingWarnings);
+        }
         if (parsed.startTime) {
           const started = new Date(parsed.startTime);
           startTimeRef.current = started;
@@ -120,6 +130,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
             answers: {},
             flagged: {},
             questionOrder: questionOrderIdsRef.current,
+            cheatingWarnings: 0,
           })
         );
       }
@@ -130,22 +141,30 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
     }
   }, [participant.nik, totalSeconds, questions, config.isRandomizeQuestions, config.acakSoal, activeSessionKey]);
 
-  // Persist answers changes
-  const saveAnswersState = (newAnswers: Record<number, string>, newFlagged: Record<number, boolean>) => {
-    try {
-      localStorage.setItem(
-        activeSessionKey,
-        JSON.stringify({
-          startTime: startTimeRef.current.toISOString(),
-          answers: newAnswers,
-          flagged: newFlagged,
-          questionOrder: questionOrderIdsRef.current,
-        })
-      );
-    } catch (e) {
-      // ignore
-    }
-  };
+  // Persist answers, flags & cheating warning count
+  const saveAnswersState = useCallback(
+    (
+      newAnswers: Record<number, string>,
+      newFlagged: Record<number, boolean>,
+      warningsCount: number = violationCountRef.current
+    ) => {
+      try {
+        localStorage.setItem(
+          activeSessionKey,
+          JSON.stringify({
+            startTime: startTimeRef.current.toISOString(),
+            answers: newAnswers,
+            flagged: newFlagged,
+            questionOrder: questionOrderIdsRef.current,
+            cheatingWarnings: warningsCount,
+          })
+        );
+      } catch (e) {
+        // ignore
+      }
+    },
+    [activeSessionKey]
+  );
 
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -185,6 +204,9 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
   const isSubmittingRef = useRef<boolean>(false);
   const monitoringActiveRef = useRef<boolean>(false);
   const isFullscreenTransitionRef = useRef<boolean>(false);
+  const violationCountRef = useRef<number>(0);
+  const isCurrentlyAwayRef = useRef<boolean>(false);
+  const lastViolationTimeRef = useRef<number>(0);
   const answersRef = useRef<Record<number, string>>(answers);
   answersRef.current = answers;
   const flaggedRef = useRef<Record<number, boolean>>(flagged);
@@ -206,13 +228,13 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
   const unansweredCountRef = useRef<number>(unansweredCount);
   unansweredCountRef.current = unansweredCount;
 
-  // Submit exam (supports normal submit, timeout auto-submit, or anti-cheat auto-submit)
+  // Submit exam (supports normal submit, timeout auto-submit, or 3x anti-cheat auto-submit)
   const submitExam = useCallback(async (forceAutoSubmit = false, cheatingReason?: string) => {
     if (hasSubmittedRef.current && !forceAutoSubmit) return;
     if (isSubmittingRef.current && !forceAutoSubmit) return;
 
-    // Requirement: Normal participant submit requires all questions answered
-    if (!forceAutoSubmit && unansweredCountRef.current > 0 && secondsRemainingRef.current > 0) {
+    // Requirement: Normal participant submit requires all questions answered (bypassed when forceAutoSubmit = true, e.g., 3x cheating or timeout)
+    if (!forceAutoSubmit && unansweredCountRef.current > 0) {
       setShowConfirmModal(false);
       setShowIncompleteModal(true);
       return;
@@ -263,7 +285,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
 
     const result: ExamResult = {
       id: `res-${Date.now()}`,
-      timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
+      timestamp: formatWibTimestamp(endTime),
       nik: currentParticipant.nik,
       nama: currentParticipant.nama,
       kodeToko: currentKode,
@@ -274,8 +296,8 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
       totalSoal: currentQuestions.length,
       jumlahBenar: correctAnswersCount,
       jumlahSalah: currentQuestions.length - correctAnswersCount,
-      waktuMulai: startTimeRef.current.toTimeString().substring(0, 8),
-      waktuSelesai: endTime.toTimeString().substring(0, 8),
+      waktuMulai: formatWibTime(startTimeRef.current),
+      waktuSelesai: formatWibTime(endTime),
       durasiDetik: durationSeconds,
       durasiFormatted: durationFormatted,
       statusKelulusan: isPassed ? 'LULUS' : 'TIDAK LULUS',
@@ -329,48 +351,83 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
     };
   }, [submitExam]);
 
-  // Anti-Cheating System: Detect Multitasking, Switching Apps, Opening Other Windows, or Leaving Web Page
+  // Anti-Cheating System: 2x Warnings first, 3rd violation triggers immediate auto-submit
   useEffect(() => {
     // 300ms initial grace period after mount for initial render to settle
     const graceTimer = setTimeout(() => {
       monitoringActiveRef.current = true;
     }, 300);
 
-    const triggerCheatingAutoSubmit = (reason: string) => {
+    const handleCheatingViolation = (reason: string) => {
       if (isFullscreenTransitionRef.current) return;
-      if (!monitoringActiveRef.current || hasSubmittedRef.current) return;
-      hasSubmittedRef.current = true;
+      if (!monitoringActiveRef.current || hasSubmittedRef.current || isSubmittingRef.current) return;
 
+      const now = Date.now();
+      // Deduplicate blur + visibilitychange firing simultaneously for the same single departure event
+      if (isCurrentlyAwayRef.current || now - lastViolationTimeRef.current < 1000) return;
+
+      isCurrentlyAwayRef.current = true;
+      lastViolationTimeRef.current = now;
+
+      const nextCount = violationCountRef.current + 1;
+      violationCountRef.current = nextCount;
+      setCheatingWarningsCount(nextCount);
+      saveAnswersState(answersRef.current, flaggedRef.current, nextCount);
+
+      if (nextCount < 3) {
+        // Peringatan ke-1 atau ke-2: tampilkan modal peringatan lengkap saat peserta kembali ke tampilan soal
+        setCheatingWarningModal({
+          active: true,
+          count: nextCount,
+          reason,
+        });
+        return;
+      }
+
+      // Pelanggaran ke-3: hentikan ujian & kirim otomatis (abaikan soal yang belum terjawab)
+      hasSubmittedRef.current = true;
+      setCheatingWarningModal({ active: false, count: nextCount, reason: '' });
+      setShowIncompleteModal(false);
+      setShowConfirmModal(false);
       setCheatingOverlay({
         active: true,
-        reason,
+        reason: `Pelanggaran ke-3 terdeteksi: ${reason}`,
       });
 
-      // Execute auto-submit immediately with reason and terminate exam
-      submitExam(true, reason);
+      submitExam(true, `Pelanggaran anti-kecurangan ke-3: ${reason}`);
+    };
+
+    const handleReturnToScreen = () => {
+      isCurrentlyAwayRef.current = false;
     };
 
     // 1. Visibility change: Minimizing browser, switching tabs, tapping Home/Recents, locking screen
     const handleVisibilityChange = () => {
       if (document.hidden || document.visibilityState === 'hidden') {
-        triggerCheatingAutoSubmit(
+        handleCheatingViolation(
           'Terdeteksi keluar dari tampilan web ujian / berpindah tab / membuka aplikasi lain (Multitasking).'
         );
+      } else if (document.visibilityState === 'visible') {
+        handleReturnToScreen();
       }
     };
 
-    // 2. Window Blur: Losing focus to other apps, opening split screen, floating apps
+    // 2. Window Blur / Focus: Losing focus to other apps, opening split screen, floating apps
     const handleWindowBlur = () => {
-      triggerCheatingAutoSubmit(
+      handleCheatingViolation(
         'Terdeteksi membuka aplikasi lain atau kehilangan fokus layar ujian (Multitasking).'
       );
+    };
+
+    const handleWindowFocus = () => {
+      handleReturnToScreen();
     };
 
     // 3. Before Unload: Attempting to reload, close tab, or navigate away
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
-      triggerCheatingAutoSubmit('Terdeteksi mencoba memuat ulang atau meninggalkan tampilan ujian.');
+      handleCheatingViolation('Terdeteksi mencoba memuat ulang atau meninggalkan tampilan ujian.');
     };
 
     // 4. Disable right-click context menu (prevent inspect/copy)
@@ -391,6 +448,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('beforeunload', handleBeforeUnload);
     document.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('keydown', handleKeyDown);
@@ -399,11 +457,12 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
       clearTimeout(graceTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       document.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [submitExam]);
+  }, [submitExam, saveAnswersState]);
 
   // Fullscreen helper
   const toggleFullscreen = async () => {
@@ -472,10 +531,28 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
         {/* Progress & Countdown Timer & Anti-Cheat Badge */}
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
           {/* Anti-Cheating Active Badge */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold shadow-2xs">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span className="hidden sm:inline">Anti-Kecurangan Aktif</span>
+          <div
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold shadow-2xs ${
+              cheatingWarningsCount > 0
+                ? 'bg-rose-50 border-rose-300 text-rose-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full animate-pulse shrink-0 ${
+                cheatingWarningsCount > 0 ? 'bg-rose-500' : 'bg-emerald-500'
+              }`}
+            />
+            {cheatingWarningsCount > 0 ? (
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            ) : (
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            )}
+            <span className="hidden sm:inline">
+              {cheatingWarningsCount > 0
+                ? `Peringatan: ${cheatingWarningsCount}/2`
+                : 'Anti-Kecurangan Aktif'}
+            </span>
           </div>
 
           {/* Fullscreen Toggle */}
@@ -525,7 +602,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
         <div className="flex items-center gap-2.5">
           <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
           <span className="leading-relaxed">
-            <strong>Peringatan Anti-Kecurangan:</strong> Dilarang keras membuka aplikasi lain, meminimalisir layar, atau berganti tab web. Jawaban akan <strong>otomatis terkirim dan dinilai seketika</strong> jika Anda meninggalkan layar ujian.
+            <strong>Peringatan Anti-Kecurangan:</strong> Dilarang membuka aplikasi lain, multitasking, meminimalisir layar, atau berganti tab. Anda mendapat maksimal <strong>2x peringatan</strong>; pada pelanggaran <strong>ke-3x, jawaban otomatis dikirim seketika</strong>.
           </span>
         </div>
       </div>
@@ -543,6 +620,9 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
                 </span>
                 <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
                   Dari {orderedQuestions.length} Soal
+                </span>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                  Wajib Dijawab
                 </span>
               </div>
 
@@ -733,14 +813,14 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
             </div>
 
             <h3 className="text-lg font-extrabold text-slate-900 mb-1.5">
-              Soal Belum Lengkap Terjawab!
+              Semua Soal Wajib Dijawab!
             </h3>
             <p className="text-xs text-slate-600 mb-4 leading-relaxed">
-              Anda <strong>tidak diizinkan mengumpulkan hasil ujian</strong> karena masih ada{' '}
+              Pengerjaan ujian <strong>belum bisa dikirim</strong> karena seluruh soal berstatus <strong>wajib dijawab</strong> dan masih ada{' '}
               <span className="text-rose-600 font-bold bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
                 {unansweredCount} soal yang belum dijawab
               </span>{' '}
-              dari total {orderedQuestions.length} butir soal. Anda wajib menjawab seluruh soal terlebih dahulu.
+              dari total {orderedQuestions.length} butir soal. Silakan lengkapi semua jawaban terlebih dahulu.
             </p>
 
             {/* List of unanswered question numbers */}
@@ -803,7 +883,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
               Konfirmasi Selesai Ujian?
             </h3>
             <p className="text-xs text-center text-slate-500 mb-4">
-              Seluruh {orderedQuestions.length} soal telah terjawab lengkap. Setelah dikirim, jawaban Anda akan langsung tersimpan ke Google Spreadsheet sheet <strong className="text-blue-600">Hasil_Jawaban</strong> dan skor akhir Anda akan ditampilkan secara real-time.
+              Seluruh {orderedQuestions.length} soal telah terjawab lengkap. Setelah dikirim, seluruh jawaban Anda akan langsung dikirim dan tercatat ke dalam sistem ujian.
             </p>
 
             {/* Stats Overview */}
@@ -857,7 +937,73 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
         </div>
       )}
 
-      {/* Anti-Cheating Violation Auto-Submit Overlay Modal */}
+      {/* Anti-Cheating Warning Modal (Peringatan 1x & 2x saat kembali ke tampilan soal) */}
+      {cheatingWarningModal.active && !cheatingOverlay.active && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 border-2 border-amber-500 shadow-2xl">
+            <div className="flex items-center justify-center mb-3">
+              <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shadow-inner">
+                <AlertTriangle className="w-8 h-8 text-amber-600" />
+              </div>
+            </div>
+
+            <div className="text-center mb-4">
+              <span
+                className={`inline-block px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider mb-2 ${
+                  cheatingWarningModal.count >= 2
+                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                    : 'bg-amber-100 text-amber-900 border border-amber-300'
+                }`}
+              >
+                Peringatan Anti-Kecurangan Ke-{cheatingWarningModal.count} dari 2
+              </span>
+              <h3 className="text-lg font-black text-slate-900 mb-1.5">
+                {cheatingWarningModal.count >= 2
+                  ? 'Peringatan Terakhir! Fokus Pada Layar Ujian'
+                  : 'Anda Terdeteksi Meninggalkan Layar Soal'}
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {cheatingWarningModal.reason}{' '}
+                {cheatingWarningModal.count >= 2 ? (
+                  <strong className="text-rose-700">
+                    Jika Anda melakukan pelanggaran 1 kali lagi (ke-3x), pengerjaan ujian akan otomatis dihentikan dan seluruh jawaban langsung dikirim!
+                  </strong>
+                ) : (
+                  <strong className="text-amber-800">
+                    Ini adalah peringatan ke-1. Jika terdeteksi sampai 3 kali, jawaban Anda akan otomatis dikirim seketika.
+                  </strong>
+                )}
+              </p>
+            </div>
+
+            <div className="bg-rose-50/80 border border-rose-200 rounded-xl p-3.5 mb-5 text-left">
+              <div className="text-[11px] font-extrabold text-rose-900 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>Yang Tidak Boleh Dilakukan Selama Ujian:</span>
+              </div>
+              <ul className="space-y-1.5 text-xs text-rose-900 list-disc list-inside leading-relaxed">
+                <li>Dilarang membuka aplikasi lain (WhatsApp, catatan, kalkulator, browser lain) atau split-screen.</li>
+                <li>Dilarang berpindah tab browser atau membuka jendela lain.</li>
+                <li>Dilarang meminimalisir (minimize) layar atau keluar dari halaman web ujian.</li>
+                <li>Dilarang memuat ulang (refresh) halaman, menyalin soal, atau menekan tombol kembali.</li>
+              </ul>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                isCurrentlyAwayRef.current = false;
+                setCheatingWarningModal({ active: false, count: cheatingWarningsCount, reason: '' });
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
+            >
+              Saya Mengerti &amp; Lanjutkan Ujian
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Anti-Cheating Violation Auto-Submit Overlay Modal (Pelanggaran ke-3x) */}
       {cheatingOverlay.active && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 text-center border-2 border-rose-500 shadow-2xl">
@@ -866,11 +1012,11 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
             </div>
 
             <div className="inline-block px-3 py-1 rounded-full bg-rose-100 text-rose-800 text-[11px] font-black uppercase tracking-wider mb-2.5">
-              Pelanggaran Anti-Kecurangan Terdeteksi
+              Pelanggaran Anti-Kecurangan Ke-3 Terdeteksi
             </div>
 
             <h3 className="text-lg font-black text-slate-900 mb-2">
-              Layar Ujian Ditinggalkan!
+              Layar Ujian Ditinggalkan 3 Kali!
             </h3>
 
             <p className="text-xs text-slate-600 mb-4 leading-relaxed">
@@ -879,7 +1025,7 @@ export const ExamScreen: React.FC<ExamScreenProps> = ({
 
             <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-900 flex items-center justify-center gap-2.5">
               <div className="w-4 h-4 border-2 border-rose-600 border-t-transparent rounded-full animate-spin shrink-0" />
-              <span>Ujian seketika dihentikan. Jawaban otomatis dikirim dan nilai Anda sedang diproses...</span>
+              <span>Ujian otomatis dihentikan. Seluruh jawaban Anda sedang dikirim secara otomatis...</span>
             </div>
           </div>
         </div>
